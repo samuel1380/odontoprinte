@@ -92,8 +92,20 @@ export interface PackResult {
 /** Medidas oficiais das chapas (X × Y × Z em mm). */
 export const PLATE_PRESETS: Array<{ match: RegExp; plate: PlateDef }> = [
   {
+    match: /photon.*mono.*4k/i,
+    plate: { w: 132, d: 80, h: 165, label: "Anycubic Photon Mono 4K (132 × 80 mm)" },
+  },
+  {
+    match: /photon.*mono.*m5/i,
+    plate: { w: 218, d: 123, h: 200, label: "Anycubic Photon Mono M5s (218 × 123 mm)" },
+  },
+  {
     match: /photon.*mono.*4/i,
     plate: { w: 153.4, d: 87, h: 165, label: "Anycubic Photon Mono 4 (153,4 × 87 mm)" },
+  },
+  {
+    match: /halot.*mage/i,
+    plate: { w: 228, d: 128, h: 230, label: "Creality Halot Mage (228 × 128 mm)" },
   },
   {
     // Halot Sky 2022 (tela 6K 9,25"): área expandida 198 × 123 × 200 mm.
@@ -109,6 +121,14 @@ export const PLATE_PRESETS: Array<{ match: RegExp; plate: PlateDef }> = [
   {
     match: /halot/i,
     plate: { w: 192, d: 120, h: 200, label: "Halot (192 × 120 mm)" },
+  },
+  {
+    match: /saturn.*(3|4|ultra)/i,
+    plate: { w: 218.8, d: 122.8, h: 220, label: "Elegoo Saturn (218,8 × 122,8 mm)" },
+  },
+  {
+    match: /mars.*(4|5)/i,
+    plate: { w: 153.3, d: 77.7, h: 165, label: "Elegoo Mars (153,3 × 77,7 mm)" },
   },
 ];
 
@@ -526,46 +546,129 @@ function triNormal(
 }
 
 /**
+ * Limites reais (tight bbox) dos vértices após rotação horária em Z.
+ * Garante que peças curvas rotacionadas (como arcadas em U a 35°/140°)
+ * encostem rente à borda da mesa sem sobras fantasmas da caixa original.
+ */
+export function computeRotatedBounds(
+  positions: Float32Array,
+  angleDeg: number
+): { minX: number; minY: number; maxX: number; maxY: number; minZ: number; maxZ: number } {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+
+  const a = ((angleDeg % 360) + 360) % 360;
+  if (a === 0) {
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = positions[i];
+      const y = positions[i + 1];
+      const z = positions[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return { minX, minY, maxX, maxY, minZ, maxZ };
+  }
+  if (a === 90) {
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = positions[i];
+      const y = positions[i + 1];
+      const z = positions[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const rx = y;
+      const ry = -x;
+      if (rx < minX) minX = rx;
+      if (ry < minY) minY = ry;
+      if (rx > maxX) maxX = rx;
+      if (ry > maxY) maxY = ry;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return { minX, minY, maxX, maxY, minZ, maxZ };
+  }
+  if (a === 180) {
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = positions[i];
+      const y = positions[i + 1];
+      const z = positions[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const rx = -x;
+      const ry = -y;
+      if (rx < minX) minX = rx;
+      if (ry < minY) minY = ry;
+      if (rx > maxX) maxX = rx;
+      if (ry > maxY) maxY = ry;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return { minX, minY, maxX, maxY, minZ, maxZ };
+  }
+  if (a === 270) {
+    for (let i = 0; i < positions.length; i += 3) {
+      const x = positions[i];
+      const y = positions[i + 1];
+      const z = positions[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const rx = -y;
+      const ry = x;
+      if (rx < minX) minX = rx;
+      if (ry < minY) minY = ry;
+      if (rx > maxX) maxX = rx;
+      if (ry > maxY) maxY = ry;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
+    return { minX, minY, maxX, maxY, minZ, maxZ };
+  }
+
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i];
+    const y = positions[i + 1];
+    const z = positions[i + 2];
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    const rx = x * c + y * s;
+    const ry = -x * s + y * c;
+    if (rx < minX) minX = rx;
+    if (ry < minY) minY = ry;
+    if (rx > maxX) maxX = rx;
+    if (ry > maxY) maxY = ry;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  return { minX, minY, maxX, maxY, minZ, maxZ };
+}
+
+/**
  * Gera um STL binário único com as peças posicionadas na chapa,
  * pronto para abrir no Chitubox/Halot Box (só faltam suportes).
- * Rotação de -90° em Z + translação; normais recalculadas.
+ * Rotação em Z + translação exata pelo limite real rotacionado; normais recalculadas.
  */
 export function buildPositionedStl(parts: PlacementSpec[]): ArrayBuffer {
   let total = 0;
   const prepared = parts.map((p) => {
     const n = Math.floor(p.positions.length / 9);
     total += n;
-    // Caixa do modelo (pivô comum com o raster: canto da caixa).
-    let x0 = Infinity,
-      y0 = Infinity,
-      x1 = -Infinity,
-      y1 = -Infinity,
-      minZ = Infinity;
-    for (let i = 0; i < p.positions.length; i += 3) {
-      const x = p.positions[i];
-      const y = p.positions[i + 1];
-      const z = p.positions[i + 2];
-      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
-      if (x < x0) x0 = x;
-      if (y < y0) y0 = y;
-      if (x > x1) x1 = x;
-      if (y > y1) y1 = y;
-      if (z < minZ) minZ = z;
-    }
-    if (!Number.isFinite(x0)) {
+    const bounds = computeRotatedBounds(p.positions, p.angle);
+    if (!Number.isFinite(bounds.minX)) {
       throw new Error("Geometria inválida em uma das peças (coordenadas fora do padrão).");
     }
-    // Cantos da caixa girados: mesma convenção do raster (nunca a geometria,
-    // que pode não tocar as bordas em formas ocas como o U).
-    const corners = [
-      rotPt(x0, y0, p.angle),
-      rotPt(x1, y0, p.angle),
-      rotPt(x0, y1, p.angle),
-      rotPt(x1, y1, p.angle),
-    ];
-    const minX = Math.min(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
-    const minY = Math.min(corners[0].y, corners[1].y, corners[2].y, corners[3].y);
-    return { n, minX, minY, drop: p.dropToBed === false ? 0 : minZ };
+    return {
+      n,
+      minX: bounds.minX,
+      minY: bounds.minY,
+      drop: p.dropToBed === false ? 0 : bounds.minZ,
+    };
   });
 
   const buffer = new ArrayBuffer(84 + total * 50);
@@ -953,7 +1056,8 @@ function rotCw(x: number, y: number, angleDeg: number): { x: number; y: number }
 
 /**
  * Rasteriza os triângulos (projeção XY) numa grade de `cell` mm.
- * Célula marcada se o centro estiver dentro de algum triângulo.
+ * Otimizada para malhas odontológicas densas (zero alocações por triângulo) e
+ * conservadora para triângulos finos/pinos sem vazar para fora de bordas retas.
  */
 export function rasterizeTriangles(positions: Float32Array, cell = 1): ModelGrid {
   let minX = Infinity,
@@ -961,53 +1065,88 @@ export function rasterizeTriangles(positions: Float32Array, cell = 1): ModelGrid
     maxX = -Infinity,
     maxY = -Infinity;
   const n = Math.floor(positions.length / 9);
-  for (let t = 0; t < n; t++) {
-    for (let v = 0; v < 3; v++) {
-      const x = positions[(t * 9 + v * 3)];
-      const y = positions[(t * 9 + v * 3) + 1];
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      if (x < minX) minX = x;
-      if (y < minY) minY = y;
-      if (x > maxX) maxX = x;
-      if (y > maxY) maxY = y;
-    }
+  for (let i = 0; i < positions.length; i += 3) {
+    const x = positions[i];
+    const y = positions[i + 1];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
   }
   if (!Number.isFinite(minX)) {
     return { w: 0, h: 0, cells: new Uint8Array(0), minX: 0, minY: 0, cell };
   }
-  const w = Math.max(1, Math.ceil((maxX - minX) / cell));
-  const h = Math.max(1, Math.ceil((maxY - minY) / cell));
+  const invCell = 1 / cell;
+  const w = Math.max(1, Math.ceil((maxX - minX) * invCell));
+  const h = Math.max(1, Math.ceil((maxY - minY) * invCell));
   const cells = new Uint8Array(w * h);
 
-  const inside = (px: number, py: number, ax: number, ay: number, bx: number, by: number, cx: number, cy: number): boolean => {
-    const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
-    const d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
-    const d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
-    const neg = d1 < -1e-9 || d2 < -1e-9 || d3 < -1e-9;
-    const pos = d1 > 1e-9 || d2 > 1e-9 || d3 > 1e-9;
-    return !(neg && pos);
-  };
-
   for (let t = 0; t < n; t++) {
-    const ax = positions[t * 9];
-    const ay = positions[t * 9 + 1];
-    const bx = positions[t * 9 + 3];
-    const by = positions[t * 9 + 4];
-    const cx = positions[t * 9 + 6];
-    const cy = positions[t * 9 + 7];
-    if (![ax, ay, bx, by, cx, cy].every(Number.isFinite)) continue;
+    const off = t * 9;
+    const ax = positions[off];
+    const ay = positions[off + 1];
+    const bx = positions[off + 3];
+    const by = positions[off + 4];
+    const cx = positions[off + 6];
+    const cy = positions[off + 7];
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy)
+    ) {
+      continue;
+    }
     const area2 = Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay));
     if (area2 < 1e-12) continue;
-    const x0 = Math.max(0, Math.floor((Math.min(ax, bx, cx) - minX) / cell));
-    const x1 = Math.min(w - 1, Math.floor((Math.max(ax, bx, cx) - minX) / cell));
-    const y0 = Math.max(0, Math.floor((Math.min(ay, by, cy) - minY) / cell));
-    const y1 = Math.min(h - 1, Math.floor((Math.max(ay, by, cy) - minY) / cell));
+
+    const tMinX = ax < bx ? (ax < cx ? ax : cx) : bx < cx ? bx : cx;
+    const tMaxX = ax > bx ? (ax > cx ? ax : cx) : bx > cx ? bx : cx;
+    const tMinY = ay < by ? (ay < cy ? ay : cy) : by < cy ? by : cy;
+    const tMaxY = ay > by ? (ay > cy ? ay : cy) : by > cy ? by : cy;
+
+    let x0 = Math.floor((tMinX - minX) * invCell);
+    let x1 = Math.floor((tMaxX - minX) * invCell);
+    let y0 = Math.floor((tMinY - minY) * invCell);
+    let y1 = Math.floor((tMaxY - minY) * invCell);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= w) x1 = w - 1;
+    if (y1 >= h) y1 = h - 1;
+
+    // Caminho rápido O(1) para micro-triângulos típicos de scanners intraorais (< 1 célula)
+    if (x0 === x1 && y0 === y1) {
+      cells[y0 * w + x0] = 1;
+      continue;
+    }
+
+    let hitAny = false;
     for (let j = y0; j <= y1; j++) {
+      const py = minY + (j + 0.5) * cell;
+      const rowOff = j * w;
       for (let i = x0; i <= x1; i++) {
-        if (inside(minX + (i + 0.5) * cell, minY + (j + 0.5) * cell, ax, ay, bx, by, cx, cy)) {
-          cells[j * w + i] = 1;
+        if (cells[rowOff + i]) continue;
+        const px = minX + (i + 0.5) * cell;
+        const d1 = (px - bx) * (ay - by) - (ax - bx) * (py - by);
+        const d2 = (px - cx) * (by - cy) - (bx - cx) * (py - cy);
+        const d3 = (px - ax) * (cy - ay) - (cx - ax) * (py - ay);
+        const neg = d1 < -1e-9 || d2 < -1e-9 || d3 < -1e-9;
+        const pos = d1 > 1e-9 || d2 > 1e-9 || d3 > 1e-9;
+        if (!(neg && pos)) {
+          cells[rowOff + i] = 1;
+          hitAny = true;
         }
       }
+    }
+    // Se um triângulo fino (ex.: pino ou parede estreita) passou entre centros de células,
+    // marca o centroide para nunca perder detalhes anatômicos ou pinos articuladores.
+    if (!hitAny) {
+      const mx = Math.min(w - 1, Math.max(0, Math.floor(((ax + bx + cx) / 3 - minX) * invCell)));
+      const my = Math.min(h - 1, Math.max(0, Math.floor(((ay + by + cy) / 3 - minY) * invCell)));
+      cells[my * w + mx] = 1;
     }
   }
   return { w, h, cells, minX, minY, cell };

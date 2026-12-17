@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/shell";
+import { PlateCanvas, PLATE_COLORS } from "@/components/montagem/PlateCanvas";
 import { OdontoPrintService } from "@/services/odontoprint-service";
 import type { PrinterWithStatus } from "@/types/domain";
 import {
@@ -10,19 +11,27 @@ import {
   parseStlTriangles,
   rasterizeTriangles,
   buildPositionedStl,
-  levelAndOrientDentalModel,
   flipModel180,
   alignTroquelBaseToBed,
   computePositionsDimensions,
-  packRaster,
   detectPlate,
-  unplacedReason,
   fmtMm,
-  rotPt,
   type ModelSize,
   type ModelGrid,
-  type PackResult,
+  type PlacedItem,
 } from "@/lib/plate-nesting";
+import {
+  JIGSAW_PRESETS,
+  buildRotatedPlacedPixels,
+  checkPlateCollisions,
+  type JigsawAngleMode,
+  type JigsawEffort,
+  type JigsawItem,
+  type JigsawResult,
+  type LockedPlacement,
+  type MultiPlateResult,
+} from "@/lib/plate-nesting-engine";
+import { runNestingInWorker, type NestingRunHandle } from "@/lib/nesting-worker-client";
 import { savePendingMesh } from "@/lib/mesh-storage";
 import { parseFileName, getWorkTypeBadgeInfo } from "@/lib/parse-filename";
 import { estimatePrintTime } from "@/lib/print-time";
@@ -43,18 +52,20 @@ import {
   Trash2,
   Anchor,
   RotateCw,
-  ArrowUpDown,
-  CheckCircle2,
   Clock,
   Send,
   FileText,
-  QrCode,
   Sparkles,
   Layers,
-  ZoomIn,
-  ZoomOut,
-  RotateCcw,
   Compass,
+  Lock,
+  Unlock,
+  RefreshCw,
+  AlignCenter,
+  Zap,
+  ShieldAlert,
+  CheckCircle2,
+  Puzzle,
 } from "lucide-react";
 
 interface UploadModel {
@@ -71,11 +82,13 @@ interface UploadModel {
   manualD: string;
 }
 
-/**
- * Montagem de Mesa — seção própria: joga os STL, o sistema lê as medidas,
- * encaixa na chapa da impressora e gera UM STL posicionado pronto para
- * abrir no Chitubox/Halot Box (só faltam suportes). 100% local.
- */
+const QUICK_PLATES = [
+  { label: "Halot Sky 2022", w: 198, d: 123, h: 200 },
+  { label: "Photon Mono 4", w: 153.4, d: 87, h: 165 },
+  { label: "Photon Mono 4K", w: 132, d: 80, h: 165 },
+  { label: "Halot Mage", w: 228, d: 128, h: 230 },
+];
+
 export default function MontagemPage() {
   const router = useRouter();
   const [printers, setPrinters] = useState<PrinterWithStatus[]>([]);
@@ -85,69 +98,40 @@ export default function MontagemPage() {
   const [plateD, setPlateD] = useState("");
   const [plateH, setPlateH] = useState("");
   const [savingPlate, setSavingPlate] = useState(false);
-  // Gap/margem reservam espaço para os suportes laterais + balsa: sem essa
-  // folga o conjunto (modelo + suportes) passa da chapa e o fatiador reescala
-  // a peça inteira, deixando o modelo menor que o original.
-  const [gap, setGap] = useState(5);
-  const [margin, setMargin] = useState(3.5);
+
+  // Perfil de encaixe padrão: Quebra-Cabeça (Máximo rente à mesa — 1,5 mm folga · 1,0 mm borda · 360° livre)
+  const [gap, setGap] = useState<number>(JIGSAW_PRESETS[0].gap);
+  const [margin, setMargin] = useState<number>(JIGSAW_PRESETS[0].margin);
+  const [angleMode, setAngleMode] = useState<JigsawAngleMode>("free");
+
+  // Modelos importados e geometria 3D em memória local
   const [models, setModels] = useState<UploadModel[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const trianglesById = useRef(new Map<string, Float32Array>());
+  const gridsById = useRef(new Map<string, ModelGrid>());
+
+  // Estado do motor de montagem multi-mesa (Web Worker)
+  const [multiResult, setMultiResult] = useState<MultiPlateResult | null>(null);
+  const [activePlateIdx, setActivePlateIdx] = useState(0);
+  const [packing, setPacking] = useState(false);
+  const [packProgress, setPackProgress] = useState(0);
+  const [packStage, setPackStage] = useState("");
+  const [repackNonce, setRepackNonce] = useState(0);
+  const activeJobRef = useRef<NestingRunHandle | null>(null);
+
+  // Estado de edição interativa (peça selecionada, peças travadas, ajustes manuais)
+  const [viewMode, setViewMode] = useState<"2d" | "3d">("2d");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [lockedById, setLockedById] = useState<Record<string, LockedPlacement>>({});
+
+  // Ações de exportação e fila
   const [copied, setCopied] = useState(false);
   const [building, setBuilding] = useState(false);
   const [sendingToQueue, setSendingToQueue] = useState(false);
   const [worksheetOpen, setWorksheetOpen] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
-  const trianglesById = useRef(new Map<string, Float32Array>());
-  const gridsById = useRef(new Map<string, ModelGrid>());
-  const mapRef = useRef<HTMLCanvasElement>(null);
 
-  // Estados de visualização 3D e câmera da mesa
-  const [viewMode, setViewMode] = useState<"3d" | "2d">("3d");
-  const [yaw, setYaw] = useState<number>(-0.55);
-  const [pitch, setPitch] = useState<number>(0.48);
-  const [zoom, setZoom] = useState<number>(1.0);
-  const isDraggingRef = useRef<boolean>(false);
-  const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-
-  const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (viewMode !== "3d") return;
-    isDraggingRef.current = true;
-    lastMousePosRef.current = { x: e.clientX, y: e.clientY };
-  };
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!isDraggingRef.current || viewMode !== "3d") return;
-    const dx = e.clientX - lastMousePosRef.current.x;
-    const dy = e.clientY - lastMousePosRef.current.y;
-    lastMousePosRef.current = { x: e.clientX, y: e.clientY };
-
-    setYaw((prev) => prev + dx * 0.008);
-    setPitch((prev) => {
-      const next = prev + dy * 0.008;
-      return Math.max(0.05, Math.min(Math.PI / 2 - 0.05, next));
-    });
-  };
-
-  const handleMouseUp = () => {
-    isDraggingRef.current = false;
-  };
-
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (viewMode !== "3d") return;
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    setZoom((prev) => Math.max(0.4, Math.min(4.0, +(prev * factor).toFixed(2))));
-  };
-
-  const handleZoom = (delta: number) => {
-    setZoom((prev) => Math.max(0.4, Math.min(4.0, +(prev + delta).toFixed(2))));
-  };
-
-  const handleResetCamera = () => {
-    setYaw(-0.55);
-    setPitch(0.48);
-    setZoom(1.0);
-  };
-
+  // Carrega impressoras cadastradas no Supabase
   useEffect(() => {
     OdontoPrintService.getPrinters()
       .then((list) => {
@@ -161,20 +145,26 @@ export default function MontagemPage() {
   const printer = printers.find((p) => p.id === printerId);
   const detected = printer ? detectPlate(printer.brand, printer.model) : null;
 
-  const effW = Number(plateW) > 0 ? Number(plateW) : printer?.plate_width_mm || detected?.w || 0;
-  const effD = Number(plateD) > 0 ? Number(plateD) : printer?.plate_depth_mm || detected?.d || 0;
-  const effH = Number(plateH) > 0 ? Number(plateH) : printer?.plate_height_mm || detected?.h || 0;
+  const effW = Number(plateW) > 0 ? Number(plateW) : printer?.plate_width_mm || detected?.w || 198;
+  const effD = Number(plateD) > 0 ? Number(plateD) : printer?.plate_depth_mm || detected?.d || 123;
+  const effH = Number(plateH) > 0 ? Number(plateH) : printer?.plate_height_mm || detected?.h || 200;
 
   useEffect(() => {
     setPlateW(printer?.plate_width_mm ? String(printer.plate_width_mm) : "");
     setPlateD(printer?.plate_depth_mm ? String(printer.plate_depth_mm) : "");
     setPlateH(printer?.plate_height_mm ? String(printer.plate_height_mm) : "");
-  }, [printerId]);
+  }, [printerId, printer?.plate_width_mm, printer?.plate_depth_mm, printer?.plate_height_mm]);
 
-  const addFiles = (list: FileList | null) => {
+  // Importação unificada (usada tanto no clique quanto no arrastar-e-soltar)
+  const addFiles = useCallback((list: FileList | File[] | null) => {
     if (!list || list.length === 0) return;
-    const valid = Array.from(list).filter((f) => /\.(stl|obj|3mf|ply)$/i.test(f.name));
-    if (valid.length < list.length) toast.warning("Somente arquivos 3D (.stl, .obj, .3mf, .ply).");
+    const arr = Array.from(list);
+    const valid = arr.filter((f) => /\.(stl|obj|3mf|ply)$/i.test(f.name));
+    if (valid.length < arr.length) {
+      toast.warning("Somente arquivos 3D (.stl, .obj, .3mf, .ply).");
+    }
+    if (valid.length === 0) return;
+
     setModels((prev) => {
       const names = new Set(prev.map((m) => m.name.toLowerCase()));
       const fresh = valid
@@ -205,18 +195,17 @@ export default function MontagemPage() {
           } as UploadModel;
         });
 
-      // Detector de Paciente Duplicado ou Versão Atualizada (v2, final, etc)
       for (const freshModel of fresh) {
         const existing = prev.find((p) => p.patient === freshModel.patient);
         if (existing) {
           if (freshModel.version) {
             toast.warning(
-              `Versão atualizada detectada para ${freshModel.patient} (${freshModel.version}). Pode substituir o modelo anterior ou imprimir ambos na mesa.`,
+              `Versão atualizada detectada para ${freshModel.patient} (${freshModel.version}). Pode substituir o anterior ou imprimir ambos.`,
               { duration: 6000 }
             );
           } else {
             toast.warning(
-              `Atenção: O paciente ${freshModel.patient} já possui outro modelo nesta mesa.`,
+              `Atenção: O paciente ${freshModel.patient} já possui outro modelo nesta montagem.`,
               { duration: 5000 }
             );
           }
@@ -225,17 +214,16 @@ export default function MontagemPage() {
 
       return [...prev, ...fresh];
     });
-  };
+  }, []);
 
-  // Lê geometria em segundo plano (guarda triângulos p/ o STL final)
+  // Lê geometria STL em segundo plano com rasterização submilimétrica (0,5 mm)
+  const modelIdsKey = models.map((m) => m.id).join(",");
   useEffect(() => {
     let cancelled = false;
     (async () => {
       for (const m of models) {
         if (m.size || m.error || !m.parsing) continue;
         try {
-          // Lê o STL UMA única vez. Antes o arquivo era lido/decodificado duas
-          // vezes (dimensões + triângulos), dobrando o tempo de importação.
           const tris = /\.stl$/i.test(m.file.name)
             ? await parseStlTriangles(m.file)
             : null;
@@ -246,9 +234,7 @@ export default function MontagemPage() {
           if (tris) {
             let positions = tris.positions;
             let currentSize = size;
-            // ASSENTA A BASE DE TODOS OS MODELOS na horizontal (a função é
-            // no-op quando a base já está reta para baixo). Sem isso, um modelo
-            // com a base torta é impresso inclinado e o "fundo" sai deformado.
+            // Assenta a base reta no plano Z=0 (rente à mesa)
             const aligned = alignTroquelBaseToBed(positions);
             if (aligned !== positions) {
               positions = aligned;
@@ -256,22 +242,23 @@ export default function MontagemPage() {
             }
             trianglesById.current.set(m.id, positions);
             try {
-              gridsById.current.set(m.id, rasterizeTriangles(positions, 1));
+              gridsById.current.set(m.id, rasterizeTriangles(positions, 0.5));
             } catch {
-              // sem grade: cai para retângulo cheio no encaixe
+              // fallback: retângulo cheio
             }
-            setModels((prev) => prev.map((p) => (p.id === m.id ? { ...p, size: currentSize, parsing: false } : p)));
+            setModels((prev) =>
+              prev.map((p) => (p.id === m.id ? { ...p, size: currentSize, parsing: false } : p))
+            );
           } else {
-            setModels((prev) => prev.map((p) => (p.id === m.id ? { ...p, size, parsing: false } : p)));
+            setModels((prev) =>
+              prev.map((p) => (p.id === m.id ? { ...p, size, parsing: false } : p))
+            );
           }
-        } catch (err: any) {
+        } catch (err: unknown) {
           if (cancelled) return;
+          const msg = err instanceof Error ? err.message : "Falha ao ler arquivo";
           setModels((prev) =>
-            prev.map((p) =>
-              p.id === m.id
-                ? { ...p, parsing: false, error: err?.message || "Falha ao ler" }
-                : p
-            )
+            prev.map((p) => (p.id === m.id ? { ...p, parsing: false, error: msg } : p))
           );
         }
       }
@@ -280,377 +267,151 @@ export default function MontagemPage() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [models.map((m) => m.id).join(",")]);
+  }, [modelIdsKey]);
 
-  const sized = (m: UploadModel): { w: number; d: number; z: number } | null => {
+  const sized = useCallback((m: UploadModel): { w: number; d: number; z: number } | null => {
     if (m.size) return { w: m.size.x, d: m.size.y, z: m.size.z };
     const w = Number(m.manualW);
     const d = Number(m.manualD);
     if (w > 0 && d > 0) return { w, d, z: 0 };
     return null;
-  };
+  }, []);
 
-  const [result, setResult] = useState<PackResult | null>(null);
-  const [packing, setPacking] = useState(false);
+  // Constrói lista de JigsawItems prontos para o motor
+  const buildJigsawItems = useCallback((): JigsawItem[] => {
+    const out: JigsawItem[] = [];
+    for (const m of models) {
+      const s = sized(m);
+      if (!s) continue;
+      out.push({
+        id: m.id,
+        label: m.patient,
+        w: s.w,
+        d: s.d,
+        grid: gridsById.current.get(m.id) || null,
+        locked: lockedById[m.id] || null,
+      });
+    }
+    return out;
+  }, [models, sized, lockedById]);
 
-  // Encaixe com debounce (raster pode levar 1-3s em mesas grandes)
+  // Executa o motor de quebra-cabeça no Web Worker (sem travar a UI)
+  const executePacking = useCallback(
+    (effort: JigsawEffort, notify = false) => {
+      activeJobRef.current?.cancel();
+      if (!(effW > 0 && effD > 0)) {
+        setMultiResult(null);
+        setPacking(false);
+        return;
+      }
+      const items = buildJigsawItems();
+      if (items.length === 0) {
+        setMultiResult(null);
+        setPacking(false);
+        return;
+      }
+
+      setPacking(true);
+      setPackProgress(6);
+      setPackStage(
+        effort === "turbo"
+          ? "Modo Turbo: buscando encaixe máximo (72 ângulos de 5°)..."
+          : "Montando quebra-cabeça na chapa..."
+      );
+
+      const handle = runNestingInWorker(items, effW, effD, {
+        gap: Math.max(1.0, gap),
+        margin: Math.max(0.5, margin),
+        angleMode,
+        effort,
+        centerResult: Object.keys(lockedById).length === 0,
+        onProgress: (percent, stage) => {
+          setPackProgress(percent);
+          setPackStage(stage);
+        },
+      });
+      activeJobRef.current = handle;
+
+      handle.promise
+        .then((res) => {
+          setMultiResult(res);
+          setActivePlateIdx((prev) => (prev < res.plates.length ? prev : 0));
+          if (notify) {
+            const firstCount = res.plates[0]?.placed.length || 0;
+            toast.success(
+              res.plates.length > 1
+                ? `Otimização concluída: ${firstCount} na Mesa 1 (${res.plates.length} mesas no total, ${res.totalElapsedMs} ms).`
+                : `Otimização concluída: todos os ${firstCount} modelos encaixados na Mesa 1 (${res.totalElapsedMs} ms)!`
+            );
+          }
+        })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : "Erro ao organizar mesa.";
+          toast.error(msg);
+        })
+        .finally(() => {
+          setPacking(false);
+        });
+    },
+    [effW, effD, gap, margin, angleMode, buildJigsawItems, lockedById]
+  );
+
+  // Dispara organização automática com debounce suave quando modelos ou medidas mudam
   const packSignature = JSON.stringify([
     models.map((m) => [m.id, m.size, m.manualW, m.manualD, m.error]),
     effW,
     effD,
     gap,
     margin,
+    angleMode,
+    repackNonce,
   ]);
+
   useEffect(() => {
-    setPacking(true);
     const t = setTimeout(() => {
-      try {
-        if (!(effW > 0 && effD > 0)) {
-          setResult(null);
-          return;
-        }
-        const items = models
-          .map((m) => {
-            const s = sized(m);
-            if (!s) return null;
-            return {
-              id: m.id,
-              label: m.patient,
-              w: s.w,
-              d: s.d,
-              grid: gridsById.current.get(m.id) || null,
-            };
-          })
-          .filter(Boolean) as {
-          id: string;
-          label: string;
-          w: number;
-          d: number;
-          grid: ModelGrid | null;
-        }[];
-        if (items.length === 0) {
-          setResult(null);
-          return;
-        }
-        setResult(packRaster(items, effW, effD, Math.max(0, gap), Math.max(0.5, margin)));
-      } finally {
-        setPacking(false);
-      }
-    }, 350);
-    return () => clearTimeout(t);
+      executePacking("standard", false);
+    }, 220);
+    return () => {
+      clearTimeout(t);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [packSignature]);
 
-  // Mapa exato em canvas (desenha as células reais de cada modelo)
-  const MAP_COLORS = [
-    "#22d3ee",
-    "#a78bfa",
-    "#34d399",
-    "#fbbf24",
-    "#f472b6",
-    "#60a5fa",
-    "#fb7185",
-    "#4ade80",
-    "#facc15",
-    "#38bdf8",
-    "#c084fc",
-    "#2dd4bf",
-  ];
-  // Renderização da Mesa em Canvas: Suporte a Prévia 3D Real (estilo Halot Box) e Mapa Técnico 2D
+  // Cancela worker ao desmontar tela
   useEffect(() => {
-    const canvas = mapRef.current;
-    if (!canvas || !result || !(effW > 0 && effD > 0)) return;
+    return () => {
+      activeJobRef.current?.cancel();
+    };
+  }, []);
 
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+  const activePlate: JigsawResult | null =
+    multiResult && multiResult.plates.length > 0
+      ? multiResult.plates[Math.min(activePlateIdx, multiResult.plates.length - 1)]
+      : null;
 
-    if (viewMode === "3d") {
-      canvas.width = 720;
-      canvas.height = 460;
-      const W = canvas.width;
-      const H = canvas.height;
+  // Mapa de qual mesa cada modelo está (para badge na lista de arquivos)
+  const plateIndexByModelId = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!multiResult) return map;
+    multiResult.plates.forEach((pl, pIdx) => {
+      pl.placed.forEach((p) => map.set(p.id, pIdx));
+    });
+    return map;
+  }, [multiResult]);
 
-      // Fundo escuro de alto contraste da bancada fatiadora
-      ctx.fillStyle = "#070b12";
-      ctx.fillRect(0, 0, W, H);
-
-      const maxModelZ = Math.max(0, ...models.map((m) => sized(m)?.z || 0));
-      const cx = effW / 2;
-      const cy = effD / 2;
-      const cz = (maxModelZ || 25) / 2;
-
-      const maxDim = Math.max(effW, effD, maxModelZ || 25, Math.hypot(effW, effD) * 0.7);
-      const baseScale = Math.min((W - 80) / maxDim, (H - 80) / maxDim);
-      const S = baseScale * zoom;
-
-      const cosY = Math.cos(yaw);
-      const sinY = Math.sin(yaw);
-      const cosP = Math.cos(pitch);
-      const sinP = Math.sin(pitch);
-
-      const project = (x: number, y: number, z: number) => {
-        const dx = x - cx;
-        const dy = y - cy;
-        const dz = z - cz;
-
-        const rx = dx * cosY - dy * sinY;
-        const ry = dx * sinY + dy * cosY;
-        const rz = dz;
-
-        const px = rx;
-        const py = ry * sinP - rz * cosP;
-        const depth = ry * cosP + rz * sinP;
-
-        return {
-          x: W / 2 + px * S,
-          y: H / 2 + py * S,
-          depth,
-        };
+  // Detecção de colisões e borda em tempo real na mesa ativa
+  const collisions = useMemo(() => {
+    if (!activePlate || activePlate.placed.length === 0) {
+      return {
+        collidingIds: new Set<string>(),
+        outOfBoundsIds: new Set<string>(),
+        minClearanceMm: Infinity,
       };
-
-      // 1. Chapa Metálica de Impressão (Build Plate) 3D
-      const p0 = project(0, 0, 0);
-      const p1 = project(effW, 0, 0);
-      const p2 = project(effW, effD, 0);
-      const p3 = project(0, effD, 0);
-
-      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
-      ctx.strokeStyle = "#334155";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineTo(p2.x, p2.y);
-      ctx.lineTo(p3.x, p3.y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Margem útil da chapa
-      const m0 = project(margin, margin, 0);
-      const m1 = project(effW - margin, margin, 0);
-      const m2 = project(effW - margin, effD - margin, 0);
-      const m3 = project(margin, effD - margin, 0);
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
-      ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(m0.x, m0.y);
-      ctx.lineTo(m1.x, m1.y);
-      ctx.lineTo(m2.x, m2.y);
-      ctx.lineTo(m3.x, m3.y);
-      ctx.closePath();
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Grade milimétrica na chapa
-      ctx.strokeStyle = "rgba(30, 41, 59, 0.5)";
-      ctx.lineWidth = 0.7;
-      const stepMm = 20;
-      for (let gx = stepMm; gx < effW; gx += stepMm) {
-        const la = project(gx, 0, 0);
-        const lb = project(gx, effD, 0);
-        ctx.beginPath();
-        ctx.moveTo(la.x, la.y);
-        ctx.lineTo(lb.x, lb.y);
-        ctx.stroke();
-      }
-      for (let gy = stepMm; gy < effD; gy += stepMm) {
-        const la = project(0, gy, 0);
-        const lb = project(effW, gy, 0);
-        ctx.beginPath();
-        ctx.moveTo(la.x, la.y);
-        ctx.lineTo(lb.x, lb.y);
-        ctx.stroke();
-      }
-
-      // 2. Renderização dos Modelos Odontológicos Posicionados na Mesa
-      const lx = 0.45;
-      const ly = 0.55;
-      const lz = 0.70;
-
-      result.placed.forEach((p, i) => {
-        const triangles = trianglesById.current.get(p.id);
-        const modelColor = MAP_COLORS[i % MAP_COLORS.length];
-
-        if (triangles && triangles.length >= 9) {
-          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, minZ = Infinity;
-          for (let k = 0; k < triangles.length; k += 3) {
-            const x = triangles[k], y = triangles[k + 1], z = triangles[k + 2];
-            if (x < x0) x0 = x; if (y < y0) y0 = y;
-            if (x > x1) x1 = x; if (y > y1) y1 = y;
-            if (z < minZ) minZ = z;
-          }
-          const corners = [
-            rotPt(x0, y0, p.angle),
-            rotPt(x1, y0, p.angle),
-            rotPt(x0, y1, p.angle),
-            rotPt(x1, y1, p.angle),
-          ];
-          const minRotX = Math.min(corners[0].x, corners[1].x, corners[2].x, corners[3].x);
-          const minRotY = Math.min(corners[0].y, corners[1].y, corners[2].y, corners[3].y);
-          const tx = p.x - minRotX;
-          const ty = p.y - minRotY;
-          const drop = minZ;
-
-          const triCount = Math.floor(triangles.length / 9);
-          const step = Math.max(1, Math.floor(triCount / 6000));
-
-          for (let t = 0; t < triCount; t += step) {
-            const off = t * 9;
-            const aRot = rotPt(triangles[off], triangles[off + 1], p.angle);
-            const bRot = rotPt(triangles[off + 3], triangles[off + 4], p.angle);
-            const cRot = rotPt(triangles[off + 6], triangles[off + 7], p.angle);
-
-            const ax = aRot.x + tx;
-            const ay = aRot.y + ty;
-            const az = triangles[off + 2] - drop;
-
-            const bx = bRot.x + tx;
-            const by = bRot.y + ty;
-            const bz = triangles[off + 5] - drop;
-
-            const cx3 = cRot.x + tx;
-            const cy3 = cRot.y + ty;
-            const cz3 = triangles[off + 8] - drop;
-
-            const abx = bx - ax;
-            const aby = by - ay;
-            const abz = bz - az;
-
-            const acx = cx3 - ax;
-            const acy = cy3 - ay;
-            const acz = cz3 - az;
-
-            let nx = aby * acz - abz * acy;
-            let ny = abz * acx - abx * acz;
-            let nz = abx * acy - aby * acx;
-            const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
-
-            if (nLen > 0.00001) {
-              nx /= nLen; ny /= nLen; nz /= nLen;
-            }
-
-            const rotNx = nx * cosY - ny * sinY;
-            const rotNy = nx * sinY + ny * cosY;
-            const camNz = rotNy * sinP - nz * cosP;
-
-            if (camNz < -0.05) continue;
-
-            const dot = nx * lx + ny * ly + nz * lz;
-            const diffuse = Math.max(0, dot);
-            const light = 0.22 + 0.78 * diffuse;
-
-            const r = Math.round(14 + 18 * light);
-            const g = Math.round(100 * light + 25);
-            const b = Math.round(200 * light + 45);
-            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.90)`;
-
-            const ptA = project(ax, ay, az);
-            const ptB = project(bx, by, bz);
-            const ptC = project(cx3, cy3, cz3);
-
-            ctx.beginPath();
-            ctx.moveTo(ptA.x, ptA.y);
-            ctx.lineTo(ptB.x, ptB.y);
-            ctx.lineTo(ptC.x, ptC.y);
-            ctx.closePath();
-            ctx.fill();
-
-            ctx.strokeStyle = "rgba(56, 189, 248, 0.12)";
-            ctx.lineWidth = 0.4;
-            ctx.stroke();
-          }
-
-          // Marcador do número do modelo na mesa
-          const centerProj = project(p.x + p.placedW / 2, p.y + p.placedD / 2, (maxModelZ || 20) * 0.9);
-          ctx.fillStyle = "#0f172a";
-          ctx.beginPath();
-          ctx.arc(centerProj.x, centerProj.y, 10, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = modelColor;
-          ctx.lineWidth = 2;
-          ctx.stroke();
-
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 11px sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(String(i + 1), centerProj.x, centerProj.y + 0.5);
-
-        } else {
-          // Caixa 3D para modelos sem geometria STL carregada
-          const b0 = project(p.x, p.y, 0);
-          const b1 = project(p.x + p.placedW, p.y, 0);
-          const b2 = project(p.x + p.placedW, p.y + p.placedD, 0);
-          const b3 = project(p.x, p.y + p.placedD, 0);
-
-          ctx.fillStyle = modelColor;
-          ctx.globalAlpha = 0.5;
-          ctx.beginPath();
-          ctx.moveTo(b0.x, b0.y);
-          ctx.lineTo(b1.x, b1.y);
-          ctx.lineTo(b2.x, b2.y);
-          ctx.lineTo(b3.x, b3.y);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          ctx.globalAlpha = 1;
-        }
-      });
-    } else {
-      // --- VISTA MAPA 2D TÉCNICO (DISTRIBUIÇÃO) ---
-      const S = 3; // px por mm
-      canvas.width = Math.max(1, Math.round(effW * S));
-      canvas.height = Math.max(1, Math.round(effD * S));
-      ctx.fillStyle = "#020617";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.strokeStyle = "#334155";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(margin * S, margin * S, (effW - margin * 2) * S, (effD - margin * 2) * S);
-      result.placed.forEach((p, i) => {
-        const color = MAP_COLORS[i % MAP_COLORS.length];
-        const pix = (p as any).pix as
-          | { w: number; h: number; cells: number[]; cell: number }
-          | undefined;
-        ctx.fillStyle = color;
-        ctx.globalAlpha = 0.75;
-        let sx = 0;
-        let sy = 0;
-        let n = 0;
-        if (pix && pix.cells.length > 0) {
-          for (let j = 0; j < pix.h; j++) {
-            for (let k = 0; k < pix.w; k++) {
-              if (!pix.cells[j * pix.w + k]) continue;
-              const px = (p.x + k * pix.cell) * S;
-              const py = (p.y + j * pix.cell) * S;
-              ctx.fillRect(px, py, pix.cell * S, pix.cell * S);
-              sx += px + (pix.cell * S) / 2;
-              sy += py + (pix.cell * S) / 2;
-              n++;
-            }
-          }
-        } else {
-          ctx.fillRect(p.x * S, p.y * S, p.placedW * S, p.placedD * S);
-          sx = (p.x + p.placedW / 2) * S;
-          sy = (p.y + p.placedD / 2) * S;
-          n = 1;
-        }
-        ctx.globalAlpha = 1;
-        if (n > 0) {
-          ctx.fillStyle = "#0f172a";
-          ctx.beginPath();
-          ctx.arc(sx / n, sy / n, 9, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 11px sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(String(i + 1), sx / n, sy / n + 0.5);
-        }
-      });
     }
-  }, [result, effW, effD, margin, viewMode, yaw, pitch, zoom, models]);
+    return checkPlateCollisions(activePlate.placed, effW, effD, gap, margin);
+  }, [activePlate, effW, effD, gap, margin]);
+
+  const lockedIdSet = useMemo(() => new Set(Object.keys(lockedById)), [lockedById]);
 
   const labelById = useMemo(() => {
     const map = new Map<string, string>();
@@ -658,12 +419,159 @@ export default function MontagemPage() {
     return map;
   }, [models]);
 
-  const maxZ = Math.max(0, ...models.map((m) => sized(m)?.z || 0));
+  // Edição manual direta: mover peça arrastando ou pelas setas
+  const handleMovePiece = useCallback(
+    (id: string, nx: number, ny: number) => {
+      setMultiResult((prev) => {
+        if (!prev) return prev;
+        const idx = Math.min(activePlateIdx, prev.plates.length - 1);
+        const plate = prev.plates[idx];
+        if (!plate) return prev;
+        const nextPlaced = plate.placed.map((p) =>
+          p.id === id ? { ...p, x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 } : p
+        );
+        const nextPlates = [...prev.plates];
+        nextPlates[idx] = { ...plate, placed: nextPlaced };
+        return { ...prev, plates: nextPlates };
+      });
+      // Se já estiver travada, atualiza a posição travada também
+      setLockedById((prev) =>
+        prev[id] ? { ...prev, [id]: { ...prev[id], x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 } } : prev
+      );
+    },
+    [activePlateIdx]
+  );
+
+  // Edição manual direta: girar peça mantendo o centro estável!
+  const handleRotatePiece = useCallback(
+    (id: string, deltaDeg: number) => {
+      setMultiResult((prev) => {
+        if (!prev) return prev;
+        const idx = Math.min(activePlateIdx, prev.plates.length - 1);
+        const plate = prev.plates[idx];
+        if (!plate) return prev;
+        const target = plate.placed.find((p) => p.id === id);
+        if (!target) return prev;
+
+        const nextAngle = (((Math.round(target.angle + deltaDeg) % 360) + 360) % 360);
+        const baseGrid = gridsById.current.get(id) || null;
+        const rotData = buildRotatedPlacedPixels(baseGrid, target.w, target.d, nextAngle, 0.5);
+
+        // Mantém o centro da peça parado enquanto ela gira
+        const oldCx = target.x + target.placedW / 2;
+        const oldCy = target.y + target.placedD / 2;
+        const nx = Math.round((oldCx - rotData.placedW / 2) * 10) / 10;
+        const ny = Math.round((oldCy - rotData.placedD / 2) * 10) / 10;
+
+        const nextPlaced: PlacedItem[] = plate.placed.map((p) =>
+          p.id === id
+            ? {
+                ...p,
+                x: nx,
+                y: ny,
+                angle: nextAngle,
+                rotated: nextAngle !== 0,
+                placedW: rotData.placedW,
+                placedD: rotData.placedD,
+                pix: rotData.pix,
+              }
+            : p
+        );
+
+        const nextPlates = [...prev.plates];
+        nextPlates[idx] = { ...plate, placed: nextPlaced };
+
+        setLockedById((lk) =>
+          lk[id] ? { ...lk, [id]: { x: nx, y: ny, angle: nextAngle } } : lk
+        );
+        return { ...prev, plates: nextPlates };
+      });
+    },
+    [activePlateIdx]
+  );
+
+  // Trava / destrava posição de uma peça na mesa
+  const handleToggleLock = useCallback(
+    (id: string) => {
+      setLockedById((prev) => {
+        if (prev[id]) {
+          const next = { ...prev };
+          delete next[id];
+          toast.info("Peça destravada — voltará a se reorganizar automaticamente.");
+          return next;
+        }
+        const piece = activePlate?.placed.find((p) => p.id === id);
+        if (!piece) return prev;
+        toast.success("Posição travada! Outras peças se encaixarão ao redor dela.");
+        return { ...prev, [id]: { x: piece.x, y: piece.y, angle: piece.angle } };
+      });
+    },
+    [activePlate]
+  );
+
+  // Centraliza manualmente o conjunto atual da mesa ativa
+  const handleCenterActivePlate = useCallback(() => {
+    setMultiResult((prev) => {
+      if (!prev) return prev;
+      const idx = Math.min(activePlateIdx, prev.plates.length - 1);
+      const plate = prev.plates[idx];
+      if (!plate || plate.placed.length === 0) return prev;
+
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of plate.placed) {
+        if (p.x < minX) minX = p.x;
+        if (p.x + p.placedW > maxX) maxX = p.x + p.placedW;
+        if (p.y < minY) minY = p.y;
+        if (p.y + p.placedD > maxY) maxY = p.y + p.placedD;
+      }
+      const dx = Math.round(((effW - (maxX - minX)) / 2 - minX) * 10) / 10;
+      const dy = Math.round(((effD - (maxY - minY)) / 2 - minY) * 10) / 10;
+
+      const nextPlaced = plate.placed.map((p) => ({
+        ...p,
+        x: Math.round((p.x + dx) * 10) / 10,
+        y: Math.round((p.y + dy) * 10) / 10,
+      }));
+      const nextPlates = [...prev.plates];
+      nextPlates[idx] = { ...plate, placed: nextPlaced };
+      return { ...prev, plates: nextPlates };
+    });
+    toast.success("Conjunto centralizado na chapa.");
+  }, [activePlateIdx, effW, effD]);
+
+  const applyPreset = (presetId: (typeof JIGSAW_PRESETS)[number]["id"]) => {
+    const p = JIGSAW_PRESETS.find((x) => x.id === presetId);
+    if (!p) return;
+    setGap(p.gap);
+    setMargin(p.margin);
+    setAngleMode(p.angleMode);
+  };
+
+  const activePresetId = useMemo(() => {
+    const match = JIGSAW_PRESETS.find(
+      (p) => Math.abs(p.gap - gap) < 0.01 && Math.abs(p.margin - margin) < 0.01 && p.angleMode === angleMode
+    );
+    return match ? match.id : null;
+  }, [gap, margin, angleMode]);
+
+  // Métricas da mesa ativa
+  const activePlateModelIds = useMemo(
+    () => new Set(activePlate?.placed.map((p) => p.id) || []),
+    [activePlate]
+  );
+  const maxZ = useMemo(() => {
+    const subset =
+      activePlateModelIds.size > 0
+        ? models.filter((m) => activePlateModelIds.has(m.id))
+        : models;
+    return Math.max(0, ...subset.map((m) => sized(m)?.z || 0));
+  }, [models, activePlateModelIds, sized]);
+
   const heightWarn = effH > 0 && maxZ > effH;
   const parsingCount = models.filter((m) => m.parsing).length;
   const missingCount = models.filter((m) => !sized(m)).length;
-  const estTris = result
-    ? result.placed.reduce((s, p) => {
+  const estTris = activePlate
+    ? activePlate.placed.reduce((s, p) => {
         const t = trianglesById.current.get(p.id);
         return s + (t ? t.length / 9 : 0);
       }, 0)
@@ -674,14 +582,18 @@ export default function MontagemPage() {
     return estimatePrintTime({ maxZMm: maxZ, layerHeightMm: 0.05 });
   }, [maxZ]);
 
+  const hasAnyConflict =
+    collisions.collidingIds.size > 0 || collisions.outOfBoundsIds.size > 0;
+
+  // Ações de fila, suportes, download e impressora (100% compatíveis com Supabase e /suportes)
   const handleSendToQueue = async () => {
-    if (!result || result.placed.length === 0) {
-      toast.error("Nenhum modelo posicionado na mesa para enviar.");
+    if (!activePlate || activePlate.placed.length === 0) {
+      toast.error("Nenhum modelo posicionado nesta mesa para enviar.");
       return;
     }
     setSendingToQueue(true);
     try {
-      const placedModels = result.placed.map((p) => {
+      const placedModels = activePlate.placed.map((p) => {
         const m = models.find((mod) => mod.id === p.id);
         return {
           patient: m?.patient || "PACIENTE",
@@ -704,7 +616,9 @@ export default function MontagemPage() {
         throw new Error(cardsRes.error || "Falha ao registrar itens da mesa.");
       }
 
-      const batchName = `Mesa ${printer?.name || "Chapa"} · ${placedModels.length} peças`;
+      const mesaSuffix =
+        multiResult && multiResult.plates.length > 1 ? ` (Mesa ${activePlateIdx + 1})` : "";
+      const batchName = `Mesa ${printer?.name || "Chapa"}${mesaSuffix} · ${placedModels.length} peças`;
       const batchRes = await OdontoPrintService.createOrderBatch({
         item_ids: cardsRes.created_ids,
         batch_name: batchName,
@@ -717,31 +631,25 @@ export default function MontagemPage() {
       }
 
       toast.success(
-        `Mesa enviada para a Fila com ${placedModels.length} modelo(s)! Lote criado com sucesso.`
+        `Mesa ${activePlateIdx + 1} enviada para a Fila com ${placedModels.length} modelo(s)!`
       );
-    } catch (err: any) {
-      toast.error(err?.message || "Erro ao enviar mesa para a fila.");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Erro ao enviar mesa para a fila.");
     } finally {
       setSendingToQueue(false);
     }
   };
 
   const copyMap = async () => {
-    if (!result) return;
+    if (!activePlate) return;
+    const mesaTitle =
+      multiResult && multiResult.plates.length > 1 ? `MESA ${activePlateIdx + 1}` : "MESA";
     const lines = [
-      `MESA — chapa ${effW}×${effD}mm (${printer?.name || "?"})`,
-      `Ocupação: ${Math.round(result.utilization * 100)}% · ${result.placed.length} na chapa, ${result.unplaced.length} de fora`,
-      ...result.placed.map(
+      `${mesaTitle} — chapa ${effW}×${effD}mm (${printer?.name || "Chapa"})`,
+      `Ocupação sólida: ${Math.round(activePlate.utilization * 100)}% · ${activePlate.placed.length} peça(s) · folga ${gap}mm · borda ${margin}mm`,
+      ...activePlate.placed.map(
         (p, i) =>
-          `${i + 1}. ${labelById.get(p.id)} → x=${p.x} y=${p.y} ${p.placedW}×${p.placedD}mm${p.angle !== 0 ? ` (GIRAR ${p.angle}°)` : ""}`
-      ),
-      ...result.unplaced.map(
-        (u) =>
-          `FORA: ${labelById.get(u.id)} (${u.w}×${u.d}mm) — ${
-            unplacedReason(u, effW, effD, gap, 2) === "too-big"
-              ? "grande demais para esta chapa"
-              : "próxima mesa"
-          }`
+          `${i + 1}. ${labelById.get(p.id)} → x=${p.x} y=${p.y} (${p.placedW}×${p.placedD}mm)${p.angle !== 0 ? ` · GIRAR ${p.angle}°` : ""}`
       ),
     ];
     try {
@@ -754,57 +662,62 @@ export default function MontagemPage() {
   };
 
   const downloadStl = async () => {
-    if (!result || result.placed.length === 0) {
+    if (!activePlate || activePlate.placed.length === 0) {
       toast.error("Nada posicionado para baixar.");
       return;
     }
-    const withGeo = result.placed.filter((p) => trianglesById.current.get(p.id));
-    const missing = result.placed.filter((p) => !trianglesById.current.get(p.id));
+    const withGeo = activePlate.placed.filter((p) => trianglesById.current.get(p.id));
+    const missing = activePlate.placed.filter((p) => !trianglesById.current.get(p.id));
     if (withGeo.length === 0) {
       toast.error(
-        "Nenhum modelo com geometria lida (só STL gera arquivo; OBJ/3MF e medidas manuais entram só no mapa)."
+        "Nenhum modelo com geometria STL lida (OBJ/3MF e medidas manuais aparecem só no mapa)."
       );
       return;
     }
     setBuilding(true);
     try {
-      await new Promise((r) => setTimeout(r, 30)); // libera a UI p/ o spinner
+      await new Promise((r) => setTimeout(r, 25));
       const buffer = buildPositionedStl(
         withGeo.map((p) => ({
           positions: trianglesById.current.get(p.id)!,
           x: p.x,
           y: p.y,
           angle: p.angle,
+          dropToBed: true,
         }))
       );
       const blob = new Blob([buffer], { type: "model/stl" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+      const plateTag =
+        multiResult && multiResult.plates.length > 1 ? `-mesa${activePlateIdx + 1}` : "";
       a.href = url;
-      a.download = `mesa-${(printer?.name || "chapa").replace(/\s+/g, "-").toLowerCase()}-${stamp}.stl`;
+      a.download = `mesa-${(printer?.name || "chapa").replace(/\s+/g, "-").toLowerCase()}${plateTag}-${stamp}.stl`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
       if (missing.length > 0) {
-        toast.warning(`Mesa baixada com ${withGeo.length} modelo(s). ${missing.length} sem STL ficaram de fora do arquivo.`);
+        toast.warning(
+          `Mesa baixada com ${withGeo.length} modelo(s). ${missing.length} sem STL ficaram de fora.`
+        );
       } else {
-        toast.success("Mesa baixada! Abra no Chitubox/Halot Box e adicione os suportes.");
+        toast.success(`Mesa ${activePlateIdx + 1} baixada (${withGeo.length} peças rente à mesa)!`);
       }
-    } catch (err: any) {
-      toast.error(err?.message || "Falha ao gerar o arquivo.");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Falha ao gerar o arquivo.");
     } finally {
       setBuilding(false);
     }
   };
 
   const sendToSupports = async () => {
-    if (!result || result.placed.length === 0) {
+    if (!activePlate || activePlate.placed.length === 0) {
       router.push("/suportes");
       return;
     }
-    const withGeo = result.placed.filter((p) => trianglesById.current.get(p.id));
+    const withGeo = activePlate.placed.filter((p) => trianglesById.current.get(p.id));
     if (withGeo.length === 0) {
       router.push("/suportes");
       return;
@@ -818,9 +731,12 @@ export default function MontagemPage() {
           x: p.x,
           y: p.y,
           angle: p.angle,
+          dropToBed: true,
         }))
       );
-      const fileName = `mesa-${(printer?.name || "chapa").replace(/\s+/g, "-").toLowerCase()}.stl`;
+      const plateTag =
+        multiResult && multiResult.plates.length > 1 ? `-mesa${activePlateIdx + 1}` : "";
+      const fileName = `mesa-${(printer?.name || "chapa").replace(/\s+/g, "-").toLowerCase()}${plateTag}.stl`;
       await savePendingMesh(buffer, fileName, {
         plateW: Number(plateW) || effW,
         plateD: Number(plateD) || effD,
@@ -828,8 +744,8 @@ export default function MontagemPage() {
         printerName: printer?.name,
       });
       router.push("/suportes");
-    } catch (err: any) {
-      toast.error(err?.message || "Falha ao preparar mesa para suportes.");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Falha ao preparar mesa para suportes.");
       router.push("/suportes");
     } finally {
       setBuilding(false);
@@ -838,7 +754,7 @@ export default function MontagemPage() {
 
   const savePlate = async () => {
     if (!printer) {
-      toast.error("Selecione uma impressora primeiro (cadastre em Impressoras se a lista estiver vazia).");
+      toast.error("Selecione uma impressora primeiro.");
       return;
     }
     const w = Number(plateW);
@@ -848,6 +764,7 @@ export default function MontagemPage() {
       toast.error("Informe largura e profundidade da chapa em mm.");
       return;
     }
+    setSavingPlate(true);
     try {
       const res = await OdontoPrintService.updatePrinterDimensions(printer.id, {
         width_mm: w,
@@ -863,13 +780,33 @@ export default function MontagemPage() {
       setPrinters(list);
     } catch {
       toast.error("Erro ao salvar medidas.");
+    } finally {
+      setSavingPlate(false);
     }
   };
 
   const removeModel = (id: string) => {
     trianglesById.current.delete(id);
     gridsById.current.delete(id);
+    if (selectedId === id) setSelectedId(null);
+    setLockedById((prev) => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     setModels((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const clearAllModels = () => {
+    activeJobRef.current?.cancel();
+    trianglesById.current.clear();
+    gridsById.current.clear();
+    setSelectedId(null);
+    setLockedById({});
+    setModels([]);
+    setMultiResult(null);
+    setActivePlateIdx(0);
   };
 
   const flipModel = (id: string) => {
@@ -877,31 +814,14 @@ export default function MontagemPage() {
     if (!geo) return;
     const flipped = flipModel180(geo);
     trianglesById.current.set(id, flipped);
-
-    let lMinX = Infinity, lMaxX = -Infinity;
-    let lMinY = Infinity, lMaxY = -Infinity;
-    let lMinZ = Infinity, lMaxZ = -Infinity;
-    for (let i = 0; i < flipped.length; i += 3) {
-      if (flipped[i] < lMinX) lMinX = flipped[i];
-      if (flipped[i] > lMaxX) lMaxX = flipped[i];
-      if (flipped[i + 1] < lMinY) lMinY = flipped[i + 1];
-      if (flipped[i + 1] > lMaxY) lMaxY = flipped[i + 1];
-      if (flipped[i + 2] < lMinZ) lMinZ = flipped[i + 2];
-      if (flipped[i + 2] > lMaxZ) lMaxZ = flipped[i + 2];
-    }
-    const newSize: ModelSize = {
-      x: Math.round((lMaxX - lMinX) * 10) / 10,
-      y: Math.round((lMaxY - lMinY) * 10) / 10,
-      z: Math.round((lMaxZ - lMinZ) * 10) / 10,
-      triangles: Math.floor(flipped.length / 9),
-    };
+    const newSize = computePositionsDimensions(flipped);
     try {
-      gridsById.current.set(id, rasterizeTriangles(flipped, 1));
+      gridsById.current.set(id, rasterizeTriangles(flipped, 0.5));
     } catch {
       //
     }
     setModels((prev) => prev.map((m) => (m.id === id ? { ...m, size: newSize } : m)));
-    toast.success("Modelo virado 180° com sucesso!");
+    toast.success("Modelo invertido 180° (base no Z=0)!");
   };
 
   const alignModelStraight = (id: string) => {
@@ -909,28 +829,21 @@ export default function MontagemPage() {
     if (!geo) return;
     const aligned = alignTroquelBaseToBed(geo);
     trianglesById.current.set(id, aligned);
-
     const newSize = computePositionsDimensions(aligned);
     try {
-      gridsById.current.set(id, rasterizeTriangles(aligned, 1));
+      gridsById.current.set(id, rasterizeTriangles(aligned, 0.5));
     } catch {
       //
     }
     setModels((prev) => prev.map((m) => (m.id === id ? { ...m, size: newSize } : m)));
-    toast.success("Base assentada e endireitada na horizontal com sucesso!");
+    toast.success("Base nivelada rente à mesa (Z=0)!");
   };
 
   const downloadSingleModel = (id: string, name: string) => {
     const geo = trianglesById.current.get(id);
     if (!geo) return;
     const buffer = buildPositionedStl([
-      {
-        positions: geo,
-        x: 0,
-        y: 0,
-        angle: 0,
-        dropToBed: true,
-      },
+      { positions: geo, x: 0, y: 0, angle: 0, dropToBed: true },
     ]);
     const blob = new Blob([buffer], { type: "model/stl" });
     const url = URL.createObjectURL(blob);
@@ -941,7 +854,7 @@ export default function MontagemPage() {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    toast.success(`Modelo "${name}" baixado no tamanho 100% original.`);
+    toast.success(`Modelo "${name}" baixado 1:1.`);
   };
 
   return (
@@ -951,11 +864,14 @@ export default function MontagemPage() {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-800 pb-4">
           <div>
             <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-              <LayoutGrid className="w-5 h-5 text-cyan-400" />
+              <Puzzle className="w-5 h-5 text-cyan-400" />
               Montagem de Mesa
+              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                Quebra-Cabeça v2
+              </span>
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Jogue os arquivos, o sistema organiza na chapa e gera o STL pronto para o fatiador.
+              Encaixe automático pelo contorno real em 360° (rente à mesa, sem desperdício de borda) com múltiplas mesas e ajuste manual.
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
@@ -963,7 +879,7 @@ export default function MontagemPage() {
               size="sm"
               variant="outline"
               onClick={() => setWorksheetOpen(true)}
-              disabled={!result || result.placed.length === 0}
+              disabled={!activePlate || activePlate.placed.length === 0}
               className="gap-1.5 font-bold border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 rounded-full text-xs h-9 px-3.5 disabled:opacity-40"
             >
               <FileText className="w-4 h-4 text-cyan-400" />
@@ -972,7 +888,7 @@ export default function MontagemPage() {
             <Button
               size="sm"
               onClick={handleSendToQueue}
-              disabled={!result || result.placed.length === 0 || sendingToQueue}
+              disabled={!activePlate || activePlate.placed.length === 0 || sendingToQueue}
               className="gap-1.5 font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40 shadow-sm"
             >
               <Send className="w-4 h-4" />
@@ -981,7 +897,7 @@ export default function MontagemPage() {
             <Button
               size="sm"
               onClick={sendToSupports}
-              disabled={!result || result.placed.length === 0}
+              disabled={!activePlate || activePlate.placed.length === 0 || building}
               className="gap-1.5 font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40"
             >
               <Anchor className="w-4 h-4" />
@@ -990,7 +906,7 @@ export default function MontagemPage() {
             <Button
               size="sm"
               onClick={downloadStl}
-              disabled={!result || result.placed.length === 0 || building}
+              disabled={!activePlate || activePlate.placed.length === 0 || building}
               className="gap-1.5 font-bold bg-white hover:bg-slate-200 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40"
             >
               <Download className="w-4 h-4" />
@@ -999,12 +915,19 @@ export default function MontagemPage() {
           </div>
         </div>
 
+        {/* Linha superior: 1. Chapa & Perfis | 2. Modelos */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* 1. Chapa */}
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-3 h-fit">
-            <p className="text-xs font-bold text-white flex items-center gap-1.5">
-              <Printer className="w-4 h-4 text-cyan-400" /> 1. Chapa da impressora
-            </p>
+          {/* 1. Chapa & Modo de Encaixe */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 space-y-3 h-fit">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                <Printer className="w-4 h-4 text-cyan-400" /> 1. Chapa e Modo de Encaixe
+              </p>
+              <span className="text-[11px] font-mono text-cyan-300 font-semibold">
+                {effW} × {effD} mm
+              </span>
+            </div>
+
             {loadingPrinters ? (
               <Skeleton className="h-10 w-full rounded-xl bg-slate-800" />
             ) : (
@@ -1013,7 +936,7 @@ export default function MontagemPage() {
                 onChange={(e) => setPrinterId(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-cyan-400"
               >
-                <option value="">Selecione...</option>
+                <option value="">Selecione uma impressora (ou use medida rápida)...</option>
                 {printers.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} — {p.brand} {p.model}
@@ -1021,28 +944,43 @@ export default function MontagemPage() {
                 ))}
               </select>
             )}
-            {printers.length === 0 && !loadingPrinters && (
-              <p className="text-[11px] text-amber-300">
-                Nenhuma impressora cadastrada — cadastre em Impressoras para montar a mesa.
-              </p>
-            )}
-            {printer && (
-              <p className="text-[11px] text-slate-400">
-                Detectado: <strong className="text-slate-200">{detected?.label}</strong>
-                {printer.plate_width_mm ? " · medida salva" : " · confira e salve"}
-              </p>
-            )}
+
+            {/* Atalhos rápidos de chapa quando o usuário quer testar outra mesa */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] text-slate-500">Chapas rápidas:</span>
+              {QUICK_PLATES.map((qp) => (
+                <button
+                  key={qp.label}
+                  type="button"
+                  onClick={() => {
+                    setPlateW(String(qp.w));
+                    setPlateD(String(qp.d));
+                    setPlateH(String(qp.h));
+                  }}
+                  className={`text-[10px] px-2 py-0.5 rounded-full border transition ${
+                    Math.abs(effW - qp.w) < 0.2 && Math.abs(effD - qp.d) < 0.2
+                      ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-300 font-semibold"
+                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                  }`}
+                >
+                  {qp.label}
+                </button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-3 gap-2">
               {[
-                { label: "Largura (mm)", value: plateW, set: setPlateW },
-                { label: "Profund. (mm)", value: plateD, set: setPlateD },
-                { label: "Altura (mm)", value: plateH, set: setPlateH },
+                { label: "Largura X (mm)", value: plateW, placeholder: String(effW), set: setPlateW },
+                { label: "Profund. Y (mm)", value: plateD, placeholder: String(effD), set: setPlateD },
+                { label: "Altura Z (mm)", value: plateH, placeholder: String(effH), set: setPlateH },
               ].map((f) => (
                 <div key={f.label}>
                   <label className="text-[10px] text-slate-400 block mb-1">{f.label}</label>
                   <input
                     type="number"
                     min={0}
+                    step="0.1"
+                    placeholder={f.placeholder}
                     value={f.value}
                     onChange={(e) => f.set(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-2.5 py-1.5 text-sm focus:outline-none focus:border-cyan-400"
@@ -1050,20 +988,66 @@ export default function MontagemPage() {
                 </div>
               ))}
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={savePlate}
-                disabled={!printerId}
-                className="rounded-full border-slate-700 text-slate-200 text-xs h-8 gap-1.5"
-              >
-                <Ruler className="w-3.5 h-3.5" />
-                Salvar medida na impressora
-              </Button>
-              <div className="flex items-center gap-3 ml-auto flex-wrap">
+
+            {/* Perfis rápidos de densidade (Quebra-Cabeça vs Suportes vs Balsas Separadas) */}
+            <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-300">Perfil de Folga</span>
+                {printer && (
+                  <button
+                    type="button"
+                    onClick={savePlate}
+                    disabled={savingPlate}
+                    className="text-[10px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-semibold"
+                  >
+                    <Ruler className="w-3 h-3" />
+                    {savingPlate ? "Salvando..." : "Salvar medida na impressora"}
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {JIGSAW_PRESETS.map((pr) => {
+                  const active = activePresetId === pr.id;
+                  return (
+                    <button
+                      key={pr.id}
+                      type="button"
+                      onClick={() => applyPreset(pr.id)}
+                      title={pr.description}
+                      className={`text-left px-2.5 py-2 rounded-xl border transition ${
+                        active
+                          ? "bg-cyan-500/15 border-cyan-500/50 text-white"
+                          : "bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                      }`}
+                    >
+                      <span className="block text-[11px] font-bold truncate">{pr.shortLabel}</span>
+                      <span className="block text-[10px] text-slate-400 font-mono">
+                        {String(pr.gap).replace(".", ",")} / {String(pr.margin).replace(".", ",")} mm
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Ajuste fino de folga, margem e rotação */}
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                  Margem borda (mm)
+                  Folga (mm)
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    step={0.5}
+                    value={gap}
+                    onChange={(e) => setGap(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-xs font-mono"
+                    title="Folga circular exata entre modelos (mínimo 1,0 mm anti-fusão)"
+                  />
+                </label>
+                <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                  Borda (mm)
                   <input
                     type="number"
                     min={0.5}
@@ -1071,43 +1055,99 @@ export default function MontagemPage() {
                     step={0.5}
                     value={margin}
                     onChange={(e) => setMargin(Math.max(0.5, Number(e.target.value) || 0.5))}
-                    className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-[11px]"
-                    title="Distância de segurança das bordas da chapa (padrão 1,5 mm)"
+                    className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-xs font-mono"
+                    title="Margem livre nas 4 bordas da chapa (sem perda dupla)"
                   />
                 </label>
-                <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                  Folga entre peças (mm)
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={gap}
-                    onChange={(e) => setGap(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-[11px]"
-                    title="Folga mínima entre peças para conector e anti-fusão (padrão 2 mm)"
-                  />
-                </label>
+              </div>
+
+              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setAngleMode("free")}
+                  className={`px-2 py-1 rounded-md font-semibold transition ${
+                    angleMode === "free"
+                      ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Livre 360°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAngleMode("orthogonal")}
+                  className={`px-2 py-1 rounded-md font-semibold transition ${
+                    angleMode === "orthogonal"
+                      ? "bg-slate-800 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Reto 90°
+                </button>
               </div>
             </div>
           </div>
 
-          {/* 2. Arquivos */}
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5 h-fit">
-            <div className="flex items-center justify-between">
+          {/* 2. Modelos com Drag & Drop real */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 space-y-2.5 h-fit">
+            <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-bold text-white flex items-center gap-1.5">
                 <Upload className="w-4 h-4 text-cyan-400" /> 2. Modelos ({models.length})
               </p>
+              {models.length > 0 && (
+                <button
+                  type="button"
+                  onClick={clearAllModels}
+                  className="text-[11px] text-slate-400 hover:text-rose-400 flex items-center gap-1 transition"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Limpar todos
+                </button>
+              )}
             </div>
-            <button
-              type="button"
+
+            <div
+              role="button"
+              tabIndex={0}
               onClick={() => fileRef.current?.click()}
-              className="w-full border-2 border-dashed border-slate-700 hover:border-cyan-500 rounded-2xl p-4 text-center text-xs text-slate-300 transition"
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileRef.current?.click();
+                }
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragOver(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragOver(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragOver(false);
+                addFiles(e.dataTransfer.files);
+              }}
+              className={`w-full border-2 border-dashed rounded-2xl p-4 text-center text-xs transition cursor-pointer ${
+                isDragOver
+                  ? "border-cyan-400 bg-cyan-500/10 text-cyan-200"
+                  : "border-slate-700 hover:border-cyan-500 text-slate-300 bg-slate-950/30"
+              }`}
             >
-              Solte os STL/OBJ aqui ou clique para selecionar
+              <p className="font-semibold">
+                {isDragOver
+                  ? "Solte os arquivos aqui para encaixar na mesa!"
+                  : "Arraste e solte os STLs aqui ou clique para selecionar"}
+              </p>
               <span className="block text-[10px] text-slate-500 mt-1">
-                Só lê as medidas neste aparelho — nada é enviado
+                100% local no navegador — lê o contorno exato em 0,5 mm e assenta a base rente à chapa
               </span>
-            </button>
+            </div>
+
             <input
               ref={fileRef}
               type="file"
@@ -1115,50 +1155,44 @@ export default function MontagemPage() {
               accept=".stl,.obj,.3mf,.ply"
               className="hidden"
               onChange={(e) => {
-                const list = e.target.files;
-                if (!list || list.length === 0) return;
-                const valid = Array.from(list).filter((f) => /\.(stl|obj|3mf|ply)$/i.test(f.name));
-                if (valid.length < list.length) toast.warning("Somente arquivos 3D.");
-                setModels((prev) => {
-                  const names = new Set(prev.map((m) => m.name.toLowerCase()));
-                  const fresh: UploadModel[] = valid
-                    .filter((f) => !names.has(f.name.toLowerCase()))
-                    .map((f) => {
-                      let patient = f.name.replace(/\.[^/.]+$/, "");
-                      try {
-                        patient = parseFileName(f.name, []).patient || patient;
-                      } catch {
-                        // mantém nome
-                      }
-                      return {
-                        id: crypto.randomUUID(),
-                        file: f,
-                        name: f.name,
-                        patient: patient.toUpperCase(),
-                        size: null,
-                        parsing: true,
-                        manualW: "",
-                        manualD: "",
-                      };
-                    });
-                  return [...prev, ...fresh];
-                });
+                addFiles(e.target.files);
                 e.target.value = "";
               }}
             />
+
             {parsingCount > 0 && (
-              <p className="text-[11px] text-cyan-300">Lendo medidas... ({parsingCount})</p>
+              <p className="text-[11px] text-cyan-300 flex items-center gap-1.5">
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                Lendo geometria 3D em alta resolução... ({parsingCount})
+              </p>
             )}
-            <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+
+            <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
               {models.length === 0 && (
-                <p className="text-[11px] text-slate-500 text-center py-3">
-                  Nenhum arquivo ainda. Os modelos entram no mapa sozinhos.
+                <p className="text-[11px] text-slate-500 text-center py-4">
+                  Jogue 9, 12 ou mais modelos de uma vez — o sistema monta o quebra-cabeça sozinho e cria Mesa 2 se precisar.
                 </p>
               )}
               {models.map((m) => {
                 const s = sized(m);
+                const plateIdx = plateIndexByModelId.get(m.id);
+                const isSelected = selectedId === m.id;
+                const isLocked = lockedIdSet.has(m.id);
                 return (
-                  <div key={m.id} className="flex items-center gap-2 text-xs bg-slate-950/60 border border-slate-800 rounded-xl px-2.5 py-1.5">
+                  <div
+                    key={m.id}
+                    onClick={() => {
+                      if (plateIdx !== undefined) {
+                        setActivePlateIdx(plateIdx);
+                        setSelectedId(m.id);
+                      }
+                    }}
+                    className={`flex items-center gap-2 text-xs border rounded-xl px-2.5 py-1.5 transition cursor-pointer ${
+                      isSelected
+                        ? "bg-cyan-500/10 border-cyan-500/40"
+                        : "bg-slate-950/60 border-slate-800 hover:border-slate-700"
+                    }`}
+                  >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <p className="font-mono font-bold text-white truncate">{m.patient}</p>
@@ -1175,11 +1209,21 @@ export default function MontagemPage() {
                             {m.version.toUpperCase()}
                           </span>
                         )}
+                        {plateIdx !== undefined && multiResult && multiResult.plates.length > 1 && (
+                          <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                            Mesa {plateIdx + 1}
+                          </span>
+                        )}
+                        {isLocked && (
+                          <span className="text-[9px] px-1 py-0.2 rounded font-bold bg-amber-500/20 text-amber-300 flex items-center gap-0.5">
+                            <Lock className="w-2.5 h-2.5" />
+                          </span>
+                        )}
                       </div>
                       <p className="text-[10px] text-slate-500 truncate">{m.name}</p>
                     </div>
                     {s ? (
-                      <span className="text-slate-300 shrink-0 text-[11px]">
+                      <span className="text-slate-300 shrink-0 text-[11px] font-mono">
                         {fmtMm(s.w)} × {fmtMm(s.d)}
                       </span>
                     ) : m.error ? (
@@ -1187,7 +1231,7 @@ export default function MontagemPage() {
                     ) : m.parsing ? (
                       <span className="text-slate-500 text-[10px] shrink-0">lendo...</span>
                     ) : (
-                      <span className="flex items-center gap-1 shrink-0">
+                      <span className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="number"
                           min={0}
@@ -1198,7 +1242,7 @@ export default function MontagemPage() {
                               prev.map((p) => (p.id === m.id ? { ...p, manualW: e.target.value } : p))
                             )
                           }
-                          className="w-14 bg-slate-900 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-[11px]"
+                          className="w-12 bg-slate-900 border border-slate-700 text-white rounded-lg px-1.5 py-0.5 text-[11px]"
                         />
                         <span className="text-slate-500">×</span>
                         <input
@@ -1211,19 +1255,18 @@ export default function MontagemPage() {
                               prev.map((p) => (p.id === m.id ? { ...p, manualD: e.target.value } : p))
                             )
                           }
-                          className="w-14 bg-slate-900 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-[11px]"
+                          className="w-12 bg-slate-900 border border-slate-700 text-white rounded-lg px-1.5 py-0.5 text-[11px]"
                         />
                       </span>
                     )}
 
-                    {/* Controles de Nivelamento e Orientação 3D */}
                     {trianglesById.current.has(m.id) && (
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                         <button
                           type="button"
                           onClick={() => alignModelStraight(m.id)}
                           className="text-slate-400 hover:text-emerald-400 p-1 rounded hover:bg-slate-800 transition"
-                          title="Endireitar base reta na mesa (corrige troquel ou modelo inclinado a 45°)"
+                          title="Assentar base reta rente à mesa (Z=0)"
                         >
                           <Compass className="w-3.5 h-3.5" />
                         </button>
@@ -1231,7 +1274,7 @@ export default function MontagemPage() {
                           type="button"
                           onClick={() => flipModel(m.id)}
                           className="text-slate-400 hover:text-amber-400 p-1 rounded hover:bg-slate-800 transition"
-                          title="Virar 180° (Inverter cima/baixo se estiver de cabeça para baixo)"
+                          title="Virar 180° (cima/baixo)"
                         >
                           <RotateCw className="w-3.5 h-3.5" />
                         </button>
@@ -1239,7 +1282,7 @@ export default function MontagemPage() {
                           type="button"
                           onClick={() => downloadSingleModel(m.id, m.name)}
                           className="text-slate-400 hover:text-cyan-400 p-1 rounded hover:bg-slate-800 transition"
-                          title="Baixar este modelo individual (.stl) no tamanho original"
+                          title="Baixar este modelo individual (.stl)"
                         >
                           <Download className="w-3.5 h-3.5" />
                         </button>
@@ -1248,7 +1291,10 @@ export default function MontagemPage() {
 
                     <button
                       type="button"
-                      onClick={() => removeModel(m.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeModel(m.id);
+                      }}
                       className="text-slate-500 hover:text-rose-400 p-1 shrink-0"
                       title="Remover arquivo"
                     >
@@ -1266,42 +1312,176 @@ export default function MontagemPage() {
           </div>
         </div>
 
-        {/* 3. Mapa */}
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-2.5">
-          <p className="text-xs font-bold text-white flex items-center gap-1.5">
-            <LayoutGrid className="w-4 h-4 text-cyan-400" /> 3. Mapa da chapa
-          </p>
-          {!result ? (
-            <p className="text-xs text-slate-400 text-center py-4">
-              Selecione a impressora e adicione arquivos com medida para ver o mapa.
-            </p>
+        {/* 3. Bancada Interativa da Mesa (Múltiplas Mesas + Editor 2D + Prévia 3D) */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
+          {/* Topo do card: título + abas de mesas + botões de otimização */}
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                <LayoutGrid className="w-4 h-4 text-cyan-400" /> 3. Mapa da Chapa
+              </p>
+              {multiResult && multiResult.plates.length > 0 && (
+                <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-full p-0.5">
+                  {multiResult.plates.map((pl, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setActivePlateIdx(idx);
+                        setSelectedId(null);
+                      }}
+                      className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                        idx === activePlateIdx
+                          ? "bg-cyan-500 text-slate-950 shadow-sm"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      Mesa {idx + 1} ({pl.placed.length})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => executePacking("turbo", true)}
+                disabled={packing || models.length === 0}
+                className="rounded-full border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 text-[11px] h-8 px-3 gap-1 font-bold"
+                title="Busca profunda com 72 ângulos de 5° e rearranjo intensivo para tentar caber ainda mais modelos"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                Otimizar Mais (Turbo)
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setRepackNonce((n) => n + 1)}
+                disabled={packing || models.length === 0}
+                className="rounded-full border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px] h-8 px-3 gap-1"
+                title="Reorganiza automaticamente todas as peças destravadas"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${packing ? "animate-spin" : ""}`} />
+                Reorganizar
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleCenterActivePlate}
+                disabled={!activePlate || activePlate.placed.length === 0}
+                className="rounded-full border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px] h-8 px-3 gap-1"
+                title="Centraliza o conjunto atual na chapa"
+              >
+                <AlignCenter className="w-3.5 h-3.5" />
+                Centralizar
+              </Button>
+            </div>
+          </div>
+
+          {/* Barra de progresso ao vivo do Web Worker */}
+          {packing && (
+            <div className="space-y-1 bg-slate-950/70 border border-cyan-500/30 rounded-xl px-3 py-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-cyan-300 font-semibold flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 animate-pulse" />
+                  {packStage || "Calculando melhor encaixe quebra-cabeça..."}
+                </span>
+                <span className="font-mono text-slate-400">{packProgress}%</span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-cyan-400 transition-all duration-150"
+                  style={{ width: `${Math.max(8, packProgress)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {!activePlate ? (
+            <div className="text-center py-10 text-xs text-slate-400 border border-dashed border-slate-800 rounded-xl bg-slate-950/30">
+              Adicione seus arquivos STL acima para visualizar o encaixe automático em quebra-cabeça.
+            </div>
           ) : (
             <>
-              <div className="flex items-center gap-2.5 text-[11px] flex-wrap">
-                <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold">
-                  {Math.round(result.utilization * 100)}% da chapa
+              {/* Faixa de métricas e alertas */}
+              <div className="flex items-center gap-2 text-[11px] flex-wrap">
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {activePlate.placed.length} modelo(s) na Mesa {activePlateIdx + 1}
                 </span>
-                <span className="text-emerald-300 font-semibold">{result.placed.length} na chapa</span>
-                {result.unplaced.length > 0 && (
-                  <span className="text-amber-300 font-semibold">{result.unplaced.length} de fora → próxima mesa</span>
+                <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold">
+                  {Math.round(activePlate.utilization * 100)}% área sólida
+                </span>
+                {Number.isFinite(collisions.minClearanceMm) && activePlate.placed.length >= 2 && (
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full border font-mono font-semibold ${
+                      hasAnyConflict
+                        ? "bg-rose-500/20 border-rose-500/40 text-rose-300"
+                        : "bg-slate-800 border-slate-700 text-slate-300"
+                    }`}
+                  >
+                    Folga real mín.: {fmtMm(collisions.minClearanceMm)}
+                  </span>
                 )}
                 {maxZ > 0 && (
                   <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold">
                     <Clock className="w-3.5 h-3.5 text-purple-400" />
-                    Tempo: {printEstimate.formattedDuration} · Conclusão {printEstimate.formattedCompletion} ({printEstimate.totalLayers} cam.)
+                    {printEstimate.formattedDuration} · Término {printEstimate.formattedCompletion} ({printEstimate.totalLayers} cam.)
                   </span>
                 )}
-                <span className="text-slate-400">~{estMB} MB p/ baixar</span>
+                <span className="text-slate-400 font-mono">
+                  ~{estMB} MB · {activePlate.elapsedMs} ms
+                </span>
               </div>
+
+              {/* Alerta de colisão ou saída da borda em tempo real */}
+              {hasAnyConflict && (
+                <div className="flex items-center gap-2 text-xs text-rose-200 bg-rose-950/60 border border-rose-500/40 rounded-xl px-3 py-2">
+                  <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>
+                    {collisions.collidingIds.size > 0 &&
+                      `${collisions.collidingIds.size} modelo(s) estão abaixo da folga mínima (${fmtMm(gap)}) ou se tocando. `}
+                    {collisions.outOfBoundsIds.size > 0 &&
+                      `${collisions.outOfBoundsIds.size} modelo(s) ultrapassam a margem de segurança da borda (${fmtMm(margin)}). `}
+                    Arraste ou gire as peças destacadas em vermelho, ou clique em <strong>Reorganizar</strong>.
+                  </span>
+                </div>
+              )}
+
+              {multiResult && multiResult.unplaceable.length > 0 && (
+                <div className="flex items-center gap-2 text-xs text-amber-200 bg-amber-950/40 border border-amber-500/40 rounded-xl px-3 py-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    {multiResult.unplaceable.length} modelo(s) excedem o tamanho físico da chapa ({effW}×{effD} mm) mesmo sozinhos:{" "}
+                    {multiResult.unplaceable.map((u) => labelById.get(u.id) || u.label).join(", ")}.
+                  </span>
+                </div>
+              )}
+
               {heightWarn && (
                 <p className="text-[11px] text-rose-300 flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5" />
-                  Modelo com {fmtMm(maxZ)} passa da altura ({fmtMm(effH)}). Deite ou divida.
+                  Modelo com {fmtMm(maxZ)} passa da altura útil ({fmtMm(effH)}).
                 </p>
               )}
-              {/* Barra de Alternância: Prévia 3D Real (estilo Halot Box) vs Mapa 2D */}
+
+              {/* Alternador Editor Quebra-Cabeça 2D vs Prévia Real 3D */}
               <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
                 <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("2d")}
+                    className={`flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition ${
+                      viewMode === "2d"
+                        ? "bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <LayoutGrid className="w-3.5 h-3.5" />
+                    Editor Quebra-Cabeça (2D)
+                  </button>
                   <button
                     type="button"
                     onClick={() => setViewMode("3d")}
@@ -1314,107 +1494,88 @@ export default function MontagemPage() {
                     <Layers className="w-3.5 h-3.5" />
                     Prévia Real da Mesa (3D)
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode("2d")}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition ${
-                      viewMode === "2d"
-                        ? "bg-slate-800 text-white font-bold"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    Mapa Técnico (2D)
-                  </button>
                 </div>
                 <span className="text-[10px] text-slate-500 hidden sm:inline">
-                  {viewMode === "3d" ? "Visualização anatômica das peças na mesa" : "Layout de etiquetas e coordenadas"}
+                  {viewMode === "2d"
+                    ? "Clique numa peça para arrastar, girar ou travar posição"
+                    : "Visualização anatômica 3D 1:1 exatamente como será gravada no STL"}
                 </span>
               </div>
 
-              {/* Área do Canvas com Controles de Câmera Flutuantes */}
-              <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-slate-950 flex items-center justify-center min-h-[380px] sm:min-h-[460px]">
-                <canvas
-                  ref={mapRef}
-                  onMouseDown={handleMouseDown}
-                  onMouseMove={handleMouseMove}
-                  onMouseUp={handleMouseUp}
-                  onMouseLeave={handleMouseUp}
-                  onWheel={handleWheel}
-                  className={`w-full h-auto max-h-[460px] object-contain block select-none ${
-                    viewMode === "3d" ? "cursor-grab active:cursor-grabbing" : ""
-                  }`}
-                  role="img"
-                  aria-label="Mapa da chapa com os modelos encaixados"
-                />
+              {/* Canvas Interativo 2D / 3D */}
+              <PlateCanvas
+                viewMode={viewMode}
+                plateW={effW}
+                plateD={effD}
+                margin={margin}
+                placed={activePlate.placed}
+                trianglesById={trianglesById.current}
+                labelById={labelById}
+                lockedIds={lockedIdSet}
+                selectedId={selectedId}
+                collisions={collisions}
+                maxModelZ={maxZ}
+                onSelect={setSelectedId}
+                onMovePiece={handleMovePiece}
+                onRotatePiece={handleRotatePiece}
+                onToggleLock={handleToggleLock}
+              />
 
-                {/* Controles Flutuantes da Câmera 3D */}
-                {viewMode === "3d" && (
-                  <>
-                    <div className="absolute top-3 right-3 flex flex-col gap-1.5 bg-slate-950/80 backdrop-blur-md border border-slate-800 p-1 rounded-lg z-10 shadow-lg">
-                      <button
-                        type="button"
-                        onClick={() => handleZoom(0.2)}
-                        title="Aproximar (Zoom In)"
-                        className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
+              {/* Lista de peças posicionadas na mesa ativa + ações rápidas */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                <ol className="space-y-1 text-[11px] text-slate-300 max-h-48 overflow-y-auto pr-1">
+                  {activePlate.placed.map((p, i) => {
+                    const isSelected = p.id === selectedId;
+                    const isLocked = lockedIdSet.has(p.id);
+                    const hasErr =
+                      collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
+                    return (
+                      <li
+                        key={p.id}
+                        onClick={() => setSelectedId(p.id)}
+                        className={`flex items-center gap-2 px-2 py-1 rounded-lg cursor-pointer transition ${
+                          isSelected
+                            ? "bg-cyan-500/15 border border-cyan-500/40"
+                            : hasErr
+                            ? "bg-rose-950/40 border border-rose-500/40"
+                            : "hover:bg-slate-800/50 border border-transparent"
+                        }`}
                       >
-                        <ZoomIn className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleZoom(-0.2)}
-                        title="Afastar (Zoom Out)"
-                        className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
-                      >
-                        <ZoomOut className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleResetCamera}
-                        title="Restaurar Posição da Câmera"
-                        className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="absolute top-3 left-3 bg-slate-950/75 backdrop-blur-md border border-slate-800/80 px-2.5 py-1 rounded-md text-[10px] text-slate-400 pointer-events-none flex items-center gap-1.5">
-                      <Compass className="w-3 h-3 text-cyan-400" />
-                      <span>Arraste para girar a mesa 360° · Roda do mouse para zoom</span>
-                    </div>
-                  </>
-                )}
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <ol className="space-y-1 text-[11px] text-slate-300">
-                  {result.placed.map((p, i) => (
-                    <li key={p.id} className="flex items-center gap-2 flex-wrap">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ background: MAP_COLORS[i % MAP_COLORS.length] }}
-                      />
-                      <span className="font-mono font-bold text-cyan-300 w-5">{i + 1}.</span>
-                      <span className="font-semibold text-white truncate">{labelById.get(p.id)}</span>
-                      <span>
-                        x={p.x} y={p.y}{p.angle !== 0 ? ` · GIRAR ${p.angle}°` : ""}
-                      </span>
-                    </li>
-                  ))}
-                  {result.unplaced.map((u) => (
-                    <li key={u.id} className="text-amber-300">
-                      FORA: {labelById.get(u.id)} ({fmtMm(u.w)} × {fmtMm(u.d)}) —{" "}
-                      {unplacedReason(u, effW, effD, gap, 2) === "too-big"
-                        ? "grande demais para esta chapa"
-                        : "sem espaço (vai na próxima mesa)"}
-                    </li>
-                  ))}
+                        <span
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ background: hasErr ? "#fb7185" : PLATE_COLORS[i % PLATE_COLORS.length] }}
+                        />
+                        <span className="font-mono font-bold text-cyan-300 w-5">{i + 1}.</span>
+                        <span className="font-semibold text-white truncate flex-1">
+                          {labelById.get(p.id)}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                          x={p.x} y={p.y} · {p.angle}°
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleLock(p.id);
+                          }}
+                          className={`p-0.5 rounded transition ${
+                            isLocked ? "text-amber-400" : "text-slate-500 hover:text-slate-200"
+                          }`}
+                          title={isLocked ? "Destravar" : "Travar posição"}
+                        >
+                          {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ol>
+
                 <div className="flex flex-col gap-2 justify-start">
                   <div className="flex items-center gap-2">
                     <Button
                       size="sm"
                       onClick={sendToSupports}
-                      disabled={building || result.placed.length === 0}
+                      disabled={building || activePlate.placed.length === 0}
                       className="gap-1.5 font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full text-xs h-9 flex-1 disabled:opacity-40"
                     >
                       <Anchor className="w-4 h-4" />
@@ -1423,11 +1584,11 @@ export default function MontagemPage() {
                     <Button
                       size="sm"
                       onClick={downloadStl}
-                      disabled={building || result.placed.length === 0}
+                      disabled={building || activePlate.placed.length === 0}
                       className="gap-1.5 font-bold bg-white hover:bg-slate-200 text-slate-950 rounded-full text-xs h-9 flex-1 disabled:opacity-40"
                     >
                       <Download className="w-4 h-4" />
-                      {building ? "Gerando..." : "Baixar mesa"}
+                      {building ? "Gerando..." : `Baixar Mesa ${activePlateIdx + 1}`}
                     </Button>
                   </div>
                   <Button
@@ -1437,10 +1598,10 @@ export default function MontagemPage() {
                     className="rounded-full border-slate-700 text-slate-200 text-xs h-9 gap-1.5"
                   >
                     {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copied ? "Copiado!" : "Copiar posições"}
+                    {copied ? "Copiado!" : "Copiar posições da mesa"}
                   </Button>
                   <p className="text-[10px] text-slate-500">
-                    O STL sai com as peças na posição e encostadas na mesa. Use "Adicionar Suportes 3D" para aplicar base contínua e suportes médios automáticos.
+                    O STL sai exatamente nas coordenadas e rotações mostradas acima, com todas as bases niveladas em Z=0 (rente à mesa).
                   </p>
                 </div>
               </div>
@@ -1453,35 +1614,42 @@ export default function MontagemPage() {
       <Dialog
         open={worksheetOpen}
         onOpenChange={setWorksheetOpen}
-        title="Ficha de Bancada & Ordem de Produção"
+        title={`Ficha de Bancada & Ordem de Produção${multiResult && multiResult.plates.length > 1 ? ` — Mesa ${activePlateIdx + 1}` : ""}`}
         description="Ficha física para controle de processo na bancada de pós-processamento, lavagem e cura."
       >
         <div className="space-y-4 pt-2 text-xs">
-          {/* Cabeçalho da Ordem */}
           <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-[10px] text-slate-400 font-mono uppercase">Ordem de Impressão</p>
               <p className="font-bold text-white text-sm">
-                Mesa {printer?.name || "Impressora"}
+                Mesa {activePlateIdx + 1} · {printer?.name || `${effW}×${effD} mm`}
               </p>
               <p className="text-[11px] text-slate-400">
-                Emitida em: {new Date().toLocaleDateString("pt-BR")} às {new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                Emitida em: {new Date().toLocaleDateString("pt-BR")} às{" "}
+                {new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
               </p>
               <div className="flex items-center gap-2 pt-1 text-[11px] flex-wrap">
-                <span className="text-cyan-300 font-semibold">{result?.placed.length || 0} peças na chapa</span>
+                <span className="text-cyan-300 font-semibold">
+                  {activePlate?.placed.length || 0} peças na chapa
+                </span>
                 <span className="text-slate-600">·</span>
-                <span className="text-purple-300 font-semibold">{printEstimate.formattedDuration} impressão</span>
+                <span className="text-purple-300 font-semibold">
+                  {printEstimate.formattedDuration} impressão
+                </span>
                 <span className="text-slate-600">·</span>
-                <span className="text-emerald-300 font-semibold">Término: {printEstimate.formattedCompletion}</span>
+                <span className="text-emerald-300 font-semibold">
+                  Término: {printEstimate.formattedCompletion}
+                </span>
               </div>
             </div>
 
-            {/* QR Code dinâmico SVG */}
             <div className="shrink-0 bg-white p-2 rounded-xl shadow-md text-center">
               <div
                 dangerouslySetInnerHTML={{
                   __html: generateQRCodeSvg(
-                    typeof window !== "undefined" ? `${window.location.origin}/fila` : "https://odontoprint.app/fila",
+                    typeof window !== "undefined"
+                      ? `${window.location.origin}/fila`
+                      : "https://odontoprint.app/fila",
                     90
                   ),
                 }}
@@ -1490,7 +1658,6 @@ export default function MontagemPage() {
             </div>
           </div>
 
-          {/* Tabela de Modelos para Conferência Física */}
           <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950 max-h-56 overflow-y-auto">
             <table className="w-full text-[11px] text-left">
               <thead className="bg-slate-900/80 text-slate-400 border-b border-slate-800 text-[10px] sticky top-0">
@@ -1504,7 +1671,7 @@ export default function MontagemPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {result?.placed.map((p, idx) => {
+                {activePlate?.placed.map((p, idx) => {
                   const m = models.find((mod) => mod.id === p.id);
                   const b = getWorkTypeBadgeInfo(m?.workType);
                   return (
@@ -1529,7 +1696,6 @@ export default function MontagemPage() {
             </table>
           </div>
 
-          {/* Botões de Ação da Ficha */}
           <div className="flex items-center justify-between pt-2">
             <span className="text-[10px] text-slate-500">
               Assinatura do Técnico: ___________________________
