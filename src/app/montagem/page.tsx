@@ -4,7 +4,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/shell";
 import { PlateCanvas, PLATE_COLORS } from "@/components/montagem/PlateCanvas";
-import { ThermalReceiptModal } from "@/components/montagem/ThermalReceiptModal";
+import {
+  ThermalReceiptModal,
+  type LinkedQueueBatchInfo,
+} from "@/components/montagem/ThermalReceiptModal";
 import { OdontoPrintService } from "@/services/odontoprint-service";
 import type { PrinterWithStatus } from "@/types/domain";
 import {
@@ -146,6 +149,7 @@ export default function MontagemPage() {
   const [buildingMode, setBuildingMode] = useState<"3mf" | "zip" | "stl" | "supports" | null>(null);
   const [sendingToQueue, setSendingToQueue] = useState(false);
   const [worksheetOpen, setWorksheetOpen] = useState(false);
+  const [sentBatchesByKey, setSentBatchesByKey] = useState<Record<string, LinkedQueueBatchInfo>>({});
 
   // Carrega impressoras cadastradas no Supabase
   useEffect(() => {
@@ -656,60 +660,96 @@ export default function MontagemPage() {
   const hasAnyConflict =
     collisions.collidingIds.size > 0 || collisions.outOfBoundsIds.size > 0;
 
-  // Ações de fila, suportes, download e impressora (100% compatíveis com Supabase e /suportes)
-  const handleSendToQueue = async () => {
-    if (!activePlate || activePlate.placed.length === 0) {
-      toast.error("Nenhum modelo posicionado nesta mesa para enviar.");
-      return;
-    }
-    setSendingToQueue(true);
-    try {
-      const placedModels = activePlate.placed.map((p) => {
-        const m = models.find((mod) => mod.id === p.id);
-        return {
-          patient: m?.patient || "PACIENTE",
-          clinic: m?.clinic || "Laboratório",
-          fileName: m?.name || "modelo.stl",
-          workType: m?.workType || "MODELO",
+  const activePlateKey = useMemo(() => {
+    if (!activePlate || activePlate.placed.length === 0) return "";
+    const ids = activePlate.placed
+      .map((p) => p.id)
+      .sort()
+      .join("|");
+    return `${activePlateIdx}::${printer?.id || "custom"}::${ids}`;
+  }, [activePlate, activePlateIdx, printer?.id]);
+
+  const activeLinkedBatch = activePlateKey ? sentBatchesByKey[activePlateKey] || null : null;
+
+  // Envia a mesa ativa para a Fila (salvando a impressora selecionada!) e retorna o batchId real para o QR Code!
+  const sendActivePlateToQueue = useCallback(
+    async (opts?: { reuseExisting?: boolean }): Promise<LinkedQueueBatchInfo | null> => {
+      if (!activePlate || activePlate.placed.length === 0) {
+        toast.error("Nenhum modelo posicionado nesta mesa para enviar.");
+        return null;
+      }
+      if (opts?.reuseExisting && activePlateKey && sentBatchesByKey[activePlateKey]) {
+        return sentBatchesByKey[activePlateKey];
+      }
+      setSendingToQueue(true);
+      try {
+        const placedModels = activePlate.placed.map((p) => {
+          const m = models.find((mod) => mod.id === p.id);
+          return {
+            patient: m?.patient || "PACIENTE",
+            clinic: m?.clinic || "Laboratório",
+            fileName: m?.name || "modelo.stl",
+            workType: m?.workType || "MODELO",
+          };
+        });
+
+        const cardsRes = await OdontoPrintService.createPrintCards(
+          placedModels.map((pm) => ({
+            patient: pm.patient,
+            clinic: pm.clinic,
+            cadista: "Montagem de Mesa",
+            work_type: pm.workType,
+            file_name: pm.fileName,
+          }))
+        );
+
+        if (!cardsRes.success || cardsRes.created_ids.length === 0) {
+          throw new Error(cardsRes.error || "Falha ao registrar itens da mesa.");
+        }
+
+        const mesaSuffix =
+          multiResult && multiResult.plates.length > 1 ? ` (Mesa ${activePlateIdx + 1})` : "";
+        const batchName = `Mesa ${printer?.name || "Chapa"}${mesaSuffix} · ${placedModels.length} peças`;
+        const batchRes = await OdontoPrintService.createOrderBatch({
+          item_ids: cardsRes.created_ids,
+          batch_name: batchName,
+          printer_id: printer?.id || null,
+          printer_name: printer?.name || null,
+        });
+
+        if (!batchRes.success || !batchRes.batch) {
+          throw new Error(batchRes.error || "Falha ao criar lote na fila.");
+        }
+
+        const linked: LinkedQueueBatchInfo = {
+          batchId: batchRes.batch.id,
+          batchNumber:
+            typeof (batchRes.batch as { batch_number?: number | null }).batch_number === "number"
+              ? (batchRes.batch as { batch_number?: number | null }).batch_number!
+              : null,
+          batchName: batchRes.batch.batch_name || batchName,
         };
-      });
 
-      const cardsRes = await OdontoPrintService.createPrintCards(
-        placedModels.map((pm) => ({
-          patient: pm.patient,
-          clinic: pm.clinic,
-          cadista: "Montagem de Mesa",
-          work_type: pm.workType,
-          file_name: pm.fileName,
-        }))
-      );
+        if (activePlateKey) {
+          setSentBatchesByKey((prev) => ({ ...prev, [activePlateKey]: linked }));
+        }
 
-      if (!cardsRes.success || cardsRes.created_ids.length === 0) {
-        throw new Error(cardsRes.error || "Falha ao registrar itens da mesa.");
+        toast.success(
+          `Mesa ${activePlateIdx + 1} enviada para a Fila${printer?.name ? ` (${printer.name})` : ""} — QR Code vinculado!`
+        );
+        return linked;
+      } catch (err: unknown) {
+        toast.error(err instanceof Error ? err.message : "Erro ao enviar mesa para a fila.");
+        return null;
+      } finally {
+        setSendingToQueue(false);
       }
+    },
+    [activePlate, activePlateIdx, activePlateKey, models, multiResult, printer, sentBatchesByKey]
+  );
 
-      const mesaSuffix =
-        multiResult && multiResult.plates.length > 1 ? ` (Mesa ${activePlateIdx + 1})` : "";
-      const batchName = `Mesa ${printer?.name || "Chapa"}${mesaSuffix} · ${placedModels.length} peças`;
-      const batchRes = await OdontoPrintService.createOrderBatch({
-        item_ids: cardsRes.created_ids,
-        batch_name: batchName,
-        printer_id: printer?.id || null,
-        printer_name: printer?.name || null,
-      });
-
-      if (!batchRes.success) {
-        throw new Error(batchRes.error || "Falha ao criar lote na fila.");
-      }
-
-      toast.success(
-        `Mesa ${activePlateIdx + 1} enviada para a Fila com ${placedModels.length} modelo(s)!`
-      );
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Erro ao enviar mesa para a fila.");
-    } finally {
-      setSendingToQueue(false);
-    }
+  const handleSendToQueue = async () => {
+    await sendActivePlateToQueue({ reuseExisting: false });
   };
 
   const copyMap = async () => {
@@ -1948,6 +1988,8 @@ export default function MontagemPage() {
           workType: m.workType,
         }))}
         displayLabelById={displayLabelById}
+        linkedBatch={activeLinkedBatch}
+        onEnsureSentToQueue={() => sendActivePlateToQueue({ reuseExisting: true })}
       />
     </AppShell>
   );

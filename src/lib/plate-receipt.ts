@@ -71,6 +71,8 @@ export interface ThermalReceiptData {
   paperFormat: "80mm" | "a4";
   includeQrCode?: boolean;
   qrTargetUrl?: string;
+  batchNumber?: number | null;
+  hasLinkedBatch?: boolean;
 }
 
 function escapeHtml(text: string): string {
@@ -852,8 +854,8 @@ export function buildThermalReceiptHtml(data: ThermalReceiptData): string {
         ? `
       <div class="footer-qr">
         <div class="footer-note">
-          <strong>ODONTOPRINT</strong><br/>
-          Aponte a câmera para abrir o sistema<br/>
+          <strong>ODONTOPRINT${data.batchNumber ? ` · MESA #${data.batchNumber}` : ""}</strong><br/>
+          ${data.hasLinkedBatch ? "Bipe o QR p/ abrir, iniciar ou finalizar" : "Aponte a câmera para abrir o sistema"}<br/>
           ${escapeHtml(dateStr)} · ${escapeHtml(timeStr)}
         </div>
         <div>${qrSvg}</div>

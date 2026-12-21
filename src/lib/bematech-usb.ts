@@ -565,15 +565,25 @@ export async function renderThermalReceiptCanvas(
     ctx.fillStyle = "#000000";
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.font = "900 23px Arial, Helvetica, sans-serif";
-    ctx.fillText("ODONTOPRINT", pad, y + 18);
-    ctx.font = "700 18px Arial, Helvetica, sans-serif";
-    ctx.fillText("Aponte a câmera", pad, y + 54);
-    ctx.fillText("para abrir o sistema", pad, y + 78);
+    ctx.font = "900 22px Arial, Helvetica, sans-serif";
+    ctx.fillText(
+      data.batchNumber ? `ODONTOPRINT #${data.batchNumber}` : "ODONTOPRINT",
+      pad,
+      y + 16
+    );
+    ctx.font = "700 17px Arial, Helvetica, sans-serif";
+    if (data.hasLinkedBatch) {
+      ctx.fillText("Bipe c/ leitor ou celular:", pad, y + 50);
+      ctx.fillText("1º Fila · 2º Resina", pad, y + 74);
+      ctx.fillText("3º Finaliza impressão", pad, y + 98);
+    } else {
+      ctx.fillText("Aponte a câmera", pad, y + 54);
+      ctx.fillText("para abrir o sistema", pad, y + 78);
+    }
     ctx.font = "700 15px Consolas, monospace";
-    ctx.fillText(shortHost.slice(0, 26), pad, y + 114);
+    ctx.fillText(shortHost.slice(0, 26), pad, y + 128);
     ctx.font = "700 16px Consolas, monospace";
-    ctx.fillText(`${dateStr} · ${timeStr}`, pad, y + 144);
+    ctx.fillText(`${dateStr} · ${timeStr}`, pad, y + 154);
     y += qrSize + 18;
   }
 

@@ -16,6 +16,7 @@ import {
   printDirectToBematechUsb,
   renderThermalReceiptCanvas,
 } from "@/lib/bematech-usb";
+import { buildMesaQrUrl } from "@/lib/mesa-qr";
 import { generateQRCodeSvg } from "@/lib/qrcode";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -28,10 +29,18 @@ import {
   RotateCw,
   Check,
   Usb,
+  ScanLine,
+  Send,
 } from "lucide-react";
 
 const LS_RESIN = "odontoprint:receipt_resin";
 const LS_OPERATOR = "odontoprint:receipt_operator";
+
+export interface LinkedQueueBatchInfo {
+  batchId: string;
+  batchNumber: number | null;
+  batchName: string;
+}
 
 export interface ThermalReceiptModalProps {
   open: boolean;
@@ -50,6 +59,8 @@ export interface ThermalReceiptModalProps {
   placed: PlacedItem[];
   modelsMeta: ReceiptModelMeta[];
   displayLabelById: Map<string, string>;
+  linkedBatch?: LinkedQueueBatchInfo | null;
+  onEnsureSentToQueue?: () => Promise<LinkedQueueBatchInfo | null>;
 }
 
 export function ThermalReceiptModal({
@@ -69,10 +80,14 @@ export function ThermalReceiptModal({
   placed,
   modelsMeta,
   displayLabelById,
+  linkedBatch,
+  onEnsureSentToQueue,
 }: ThermalReceiptModalProps) {
   const [paperFormat, setPaperFormat] = useState<"80mm" | "a4">("80mm");
   const [verticalMap, setVerticalMap] = useState<boolean>(true);
   const [includeQr, setIncludeQr] = useState<boolean>(true);
+  const [autoSendToQueue, setAutoSendToQueue] = useState<boolean>(true);
+  const [sendingQueueNow, setSendingQueueNow] = useState<boolean>(false);
   const [resin, setResin] = useState<string>("");
   const [operator, setOperator] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
@@ -135,37 +150,50 @@ export function ThermalReceiptModal({
     });
   }, [open, plateW, plateD, margin, placed, displayLabelById, mapNumberById, effectiveVertical]);
 
-  const qrTargetUrl =
-    typeof window !== "undefined" ? `${window.location.origin}/fila` : "https://odontoprint.app/fila";
+  const siteOrigin =
+    typeof window !== "undefined" ? window.location.origin : "https://odontoprint.app";
+
+  const qrTargetUrl = useMemo(
+    () => buildMesaQrUrl(siteOrigin, linkedBatch?.batchId),
+    [siteOrigin, linkedBatch?.batchId]
+  );
 
   const previewQrSvg = useMemo(
     () => (includeQr ? generateQRCodeSvg(qrTargetUrl, 108) : ""),
     [includeQr, qrTargetUrl]
   );
 
-  const buildReceiptPayload = (now: Date): ThermalReceiptData => ({
-    printedAt: now,
-    printerName,
-    plateW,
-    plateD,
-    plateIndex,
-    totalPlates,
-    utilizationPct,
-    durationLabel,
-    completionLabel,
-    totalLayers,
-    maxZMm,
-    operator,
-    resin,
-    notes,
-    totalPieces: placed.length,
-    patientGroups,
-    mapImageDataUrl,
-    mapRotatedVertical: effectiveVertical,
-    paperFormat,
-    includeQrCode: includeQr,
-    qrTargetUrl,
-  });
+  const buildReceiptPayload = (
+    now: Date,
+    batchOverride?: LinkedQueueBatchInfo | null
+  ): ThermalReceiptData => {
+    const effBatch = batchOverride !== undefined ? batchOverride : linkedBatch;
+    return {
+      printedAt: now,
+      printerName,
+      plateW,
+      plateD,
+      plateIndex,
+      totalPlates,
+      utilizationPct,
+      durationLabel,
+      completionLabel,
+      totalLayers,
+      maxZMm,
+      operator,
+      resin,
+      notes,
+      totalPieces: placed.length,
+      patientGroups,
+      mapImageDataUrl,
+      mapRotatedVertical: effectiveVertical,
+      paperFormat,
+      includeQrCode: includeQr,
+      qrTargetUrl: buildMesaQrUrl(siteOrigin, effBatch?.batchId),
+      batchNumber: effBatch?.batchNumber ?? null,
+      hasLinkedBatch: Boolean(effBatch?.batchId),
+    };
+  };
 
   // Gera prévia exata de 576 dots (100% idêntica ao bitmap enviado à Bematech MP-4200 TH!)
   useEffect(() => {
@@ -196,6 +224,8 @@ export function ThermalReceiptModal({
       paperFormat: "80mm",
       includeQrCode: includeQr,
       qrTargetUrl,
+      batchNumber: linkedBatch?.batchNumber ?? null,
+      hasLinkedBatch: Boolean(linkedBatch?.batchId),
     };
     renderThermalReceiptCanvas(payload)
       .then((canvas) => {
@@ -230,22 +260,47 @@ export function ThermalReceiptModal({
     effectiveVertical,
     includeQr,
     qrTargetUrl,
+    linkedBatch,
   ]);
+
+  const resolveBatchBeforePrint = async (): Promise<LinkedQueueBatchInfo | null> => {
+    if (linkedBatch) return linkedBatch;
+    if (includeQr && autoSendToQueue && onEnsureSentToQueue) {
+      const created = await onEnsureSentToQueue();
+      return created;
+    }
+    return null;
+  };
+
+  const handleManualSendToQueueNow = async () => {
+    if (!onEnsureSentToQueue) return;
+    setSendingQueueNow(true);
+    try {
+      await onEnsureSentToQueue();
+    } finally {
+      setSendingQueueNow(false);
+    }
+  };
 
   const handlePrintDirectUsb = async (anyPort = false) => {
     if (placed.length === 0) return;
     setUsbPrinting(true);
     setUsbProgress(2);
     try {
+      const activeBatch = await resolveBatchBeforePrint();
       const now = new Date();
       setPrintedAt(now);
-      const payload = buildReceiptPayload(now);
+      const payload = buildReceiptPayload(now, activeBatch);
       if (anyPort) {
         await pickAnySerialPortAndPrint(payload, (pct) => setUsbProgress(pct));
       } else {
         await printDirectToBematechUsb(payload, { onProgress: (pct) => setUsbProgress(pct) });
       }
-      toast.success("Comanda impressa 100% na Bematech com corte automático!");
+      toast.success(
+        activeBatch
+          ? "Comanda impressa com QR Honeywell vinculado à mesa na Fila!"
+          : "Comanda impressa 100% na Bematech com corte automático!"
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Erro na impressão USB direta.";
       if (!/cancel|No port selected/i.test(msg)) {
@@ -261,9 +316,10 @@ export function ThermalReceiptModal({
     if (placed.length === 0) return;
     setPrinting(true);
     try {
+      const activeBatch = await resolveBatchBeforePrint();
       const now = new Date();
       setPrintedAt(now);
-      const html = buildThermalReceiptHtml(buildReceiptPayload(now));
+      const html = buildThermalReceiptHtml(buildReceiptPayload(now, activeBatch));
       await printReceiptHtml(html);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Erro ao abrir a impressão.");
@@ -399,6 +455,55 @@ export function ThermalReceiptModal({
               className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-cyan-400"
             />
           </div>
+
+          {/* Status do vínculo da Mesa na Fila (QR Code inteligente p/ leitor Honeywell!) */}
+          {includeQr && (
+            linkedBatch ? (
+              <div className="rounded-xl bg-emerald-950/40 border border-emerald-500/40 p-2.5 text-[10.5px] text-emerald-200 space-y-1">
+                <div className="font-bold flex items-center gap-1.5 text-emerald-300">
+                  <ScanLine className="w-3.5 h-3.5" />
+                  QR Honeywell vinculado à Fila{linkedBatch.batchNumber ? ` (Mesa #${linkedBatch.batchNumber})` : ""}
+                </div>
+                <p className="text-[10px] text-emerald-200/80 leading-snug">
+                  1º bipe → abre esta mesa na Fila · 2º bipe → escolhe resina e inicia ({printerName}) · 3º bipe → finaliza a impressão!
+                </p>
+              </div>
+            ) : onEnsureSentToQueue ? (
+              <div className="rounded-xl bg-slate-950 border border-cyan-500/35 p-2.5 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setAutoSendToQueue((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 text-left"
+                >
+                  <span className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-200">
+                    <ScanLine className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    Enviar mesa p/ Fila ao imprimir (QR Honeywell)
+                  </span>
+                  <span
+                    className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
+                      autoSendToQueue ? "bg-cyan-400 border-cyan-400 text-slate-950" : "border-slate-600"
+                    }`}
+                  >
+                    {autoSendToQueue && <Check className="w-3 h-3 stroke-[3]" />}
+                  </span>
+                </button>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-slate-400 leading-snug">
+                    Garante que o QR aponte direto para esta mesa ({printerName}) na Fila.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleManualSendToQueueNow}
+                    disabled={sendingQueueNow}
+                    className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold transition disabled:opacity-50"
+                  >
+                    <Send className="w-3 h-3" />
+                    {sendingQueueNow ? "Enviando..." : "Vincular agora"}
+                  </button>
+                </div>
+              </div>
+            ) : null
+          )}
 
           {/* Toggle QR Code */}
           <button

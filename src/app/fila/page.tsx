@@ -28,6 +28,11 @@ import {
 } from "@/lib/batch-status";
 import { formatDate } from "@/lib/utils";
 import { parseFileName } from "@/lib/parse-filename";
+import {
+  MESA_SCAN_EVENT,
+  resolveNextMesaScanAction,
+  type MesaScanBatchStage,
+} from "@/lib/mesa-qr";
 import { useAuth } from "@/lib/auth-context";
 import {
   Plus,
@@ -54,6 +59,8 @@ import {
   Printer,
   Layers,
   Camera,
+  ScanLine,
+  Droplets,
 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -144,6 +151,13 @@ export default function FilaPage() {
   const [eligibleResins, setEligibleResins] = useState<EligibleResinOption[]>([]);
   const [isLoadingResins, setIsLoadingResins] = useState(false);
   const [isStartingBatchPrint, setIsStartingBatchPrint] = useState(false);
+
+  // Automação via Leitor QR Honeywell (1º bipe -> foca mesa, 2º -> escolhe resina/inicia, 3º -> finaliza!)
+  const [highlightedBatchId, setHighlightedBatchId] = useState<string | null>(null);
+  const [resinModalOpenedByScan, setResinModalOpenedByScan] = useState(false);
+  const lastScanTransitionRef = useRef<{ batchId: string; at: number } | null>(null);
+  const handledUrlMesaRef = useRef<string | null>(null);
+  const scanBusyRef = useRef(false);
 
   // Painel de Bancada: Vincular Mesa da Fila à Impressora Disponível
   const [printerToAssignBatch, setPrinterToAssignBatch] = useState<PrinterWithStatus | null>(null);
@@ -391,14 +405,19 @@ export default function FilaPage() {
         user_name: user?.full_name || "Operador",
       });
       if (res.success) {
+        const startedId = batchToPrintDirectly.batchId;
+        lastScanTransitionRef.current = { batchId: startedId, at: Date.now() };
         toast.success(
           `Mesa ${batchToPrintDirectly.title} iniciada na impressora ${chosen?.name || ""} (${res.run_code})!`
         );
         setBatchToPrintDirectly(null);
+        setResinModalOpenedByScan(false);
         setSelectedPrinterForBatch("");
         setSelectedResinBatchId("");
         setEligibleResins([]);
         setViewTab("IMPRIMINDO");
+        setHighlightedBatchId(startedId);
+        setExpandedBatchIds((prev) => (prev.includes(startedId) ? prev : [...prev, startedId]));
         loadData();
       } else {
         toast.error(res.error || "Erro ao iniciar impressão.");
@@ -649,6 +668,210 @@ export default function FilaPage() {
       setIsAssigningBatch(false);
     }
   };
+
+  // ============================================================================
+  // AUTOMAÇÃO INTELIGENTE DO LEITOR HONEYWELL (3 BIPES NA COMANDA DA MESA)
+  // ============================================================================
+  const resolvePrinterIdForGroup = (group: OrderGroup, printerList: PrinterWithStatus[]): string => {
+    if (group.printer_id && printerList.some((p) => p.id === group.printer_id)) {
+      return group.printer_id;
+    }
+    if (group.printer_name) {
+      const target = group.printer_name.toLowerCase().trim();
+      const byName = printerList.find(
+        (p) =>
+          p.name.toLowerCase().trim() === target ||
+          `${p.brand} ${p.model}`.toLowerCase().trim() === target
+      );
+      if (byName) return byName.id;
+    }
+    return printerList[0]?.id || "";
+  };
+
+  const focusAndScrollBatch = (batchId: string, tab: ViewTab) => {
+    // Limpa filtros e fecha eventual modal de outra mesa para garantir foco imediato
+    setBatchToPrintDirectly(null);
+    setResinModalOpenedByScan(false);
+    setSearchQuery("");
+    setStatusFilter("TODAS");
+    setClinicFilter("TODAS");
+    setOnlyReprints(false);
+    setTodayFilter(false);
+    setOnlyUrgentSla(false);
+
+    setViewTab(tab);
+    setHighlightedBatchId(batchId);
+    setExpandedBatchIds((prev) => (prev.includes(batchId) ? prev : [...prev, batchId]));
+
+    setTimeout(() => {
+      const el = document.querySelector(`[data-batch-id="${batchId}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }, 140);
+  };
+
+  // Refs sempre atualizados para o listener de eventos do Honeywell não sofrer com stale closures
+  const scanStateRef = useRef({
+    orderGroups,
+    printers,
+    highlightedBatchId,
+    batchToPrintDirectly,
+    handleDirectBatchPrint,
+    handleFinishBatch,
+  });
+  scanStateRef.current = {
+    orderGroups,
+    printers,
+    highlightedBatchId,
+    batchToPrintDirectly,
+    handleDirectBatchPrint,
+    handleFinishBatch,
+  };
+
+  const handleMesaQrScan = async (batchId: string, fromUrlNavigation = false) => {
+    if (!batchId || scanBusyRef.current) return;
+    scanBusyRef.current = true;
+    try {
+      let groups = scanStateRef.current.orderGroups;
+      let printerList = scanStateRef.current.printers;
+      let group = groups.find((g) => g.batchId === batchId);
+
+      // Se a mesa ainda não apareceu localmente (ex.: acabou de ser criada em outro PC), busca fresco do Supabase!
+      if (!group) {
+        const [freshCards, freshBatches, freshPrinters] = await Promise.all([
+          OdontoPrintService.getPrintCards(),
+          OdontoPrintService.getPrintBatches(),
+          OdontoPrintService.getPrinters(),
+        ]);
+        setCards(freshCards);
+        setBatches(freshBatches);
+        setPrinters(freshPrinters);
+        printerList = freshPrinters;
+
+        const matchBatch = freshBatches.find((b) => b.id === batchId);
+        if (matchBatch) {
+          const items = freshCards.filter((c) => c.batch_id === batchId);
+          group = {
+            key: matchBatch.id,
+            batchId: matchBatch.id,
+            title:
+              matchBatch.batch_name?.replace(/^Impressão\b/i, "Mesa") ||
+              `Mesa #${(matchBatch as any).batch_number ?? ""}`,
+            batchNumber: (matchBatch as any).batch_number ?? null,
+            printer_name: matchBatch.printer_name,
+            printer_id: matchBatch.printer_id,
+            createdAt: matchBatch.created_at,
+            items,
+            derived: deriveBatchStatus(items.map((i) => i.status)),
+            printableCount: items.filter((i) =>
+              ["NA_FILA", "PREPARANDO", "FALHOU"].includes(i.status)
+            ).length,
+            isPrinting: items.some((i) => i.status === "IMPRIMINDO"),
+          };
+        }
+      }
+
+      if (!group) {
+        toast.error(
+          "Mesa do QR Code não encontrada na Fila. Confirme se ela foi enviada da Montagem de Mesa."
+        );
+        return;
+      }
+
+      const stage: MesaScanBatchStage =
+        group.isPrinting || group.derived === "IMPRIMINDO"
+          ? "IMPRIMINDO"
+          : group.derived === "CONCLUIDO"
+          ? "CONCLUIDO"
+          : "NA_FILA";
+
+      const lastTr = lastScanTransitionRef.current;
+      const msSinceLastTransition =
+        lastTr && lastTr.batchId === batchId ? Date.now() - lastTr.at : Infinity;
+
+      const action = resolveNextMesaScanAction({
+        stage,
+        isAlreadyFocusedOnFila:
+          !fromUrlNavigation && scanStateRef.current.highlightedBatchId === batchId,
+        isResinModalOpenForBatch:
+          scanStateRef.current.batchToPrintDirectly?.batchId === batchId,
+        msSinceLastTransition,
+      });
+
+      if (action === "FOCUS_IN_QUEUE") {
+        focusAndScrollBatch(batchId, "FILA");
+        toast.info(
+          `📍 ${group.title} localizada na Fila! Bipe novamente para escolher a resina e iniciar a impressão.`
+        );
+      } else if (action === "OPEN_RESIN_MODAL") {
+        focusAndScrollBatch(batchId, "FILA");
+        const autoPrinterId = resolvePrinterIdForGroup(group, printerList);
+        setSelectedPrinterForBatch(autoPrinterId);
+        setResinModalOpenedByScan(true);
+        setBatchToPrintDirectly(group);
+        toast.info(
+          `🧪 Selecione a resina para iniciar ${group.title}${
+            group.printer_name ? ` na ${group.printer_name}` : ""
+          }!`
+        );
+      } else if (action === "CONFIRM_START_PRINT") {
+        await scanStateRef.current.handleDirectBatchPrint();
+      } else if (action === "COOLDOWN_IGNORE") {
+        toast.info(
+          "⏳ Impressão acabou de iniciar — aguarde alguns segundos antes de bipar para finalizar."
+        );
+      } else if (action === "FOCUS_PRINTING") {
+        focusAndScrollBatch(batchId, "IMPRIMINDO");
+        toast.info(
+          `🖨️ ${group.title} está IMPRIMINDO! Bipe novamente para FINALIZAR e liberar a impressora.`
+        );
+      } else if (action === "FINISH_PRINT") {
+        lastScanTransitionRef.current = { batchId, at: Date.now() };
+        const printerIdToRelease =
+          group.printer_id || resolvePrinterIdForGroup(group, printerList) || null;
+        await scanStateRef.current.handleFinishBatch(batchId, printerIdToRelease);
+        focusAndScrollBatch(batchId, "CONCLUIDAS");
+      } else if (action === "FOCUS_COMPLETED") {
+        focusAndScrollBatch(batchId, "CONCLUIDAS");
+        toast.success(`✅ ${group.title} já foi concluída!`);
+      }
+    } finally {
+      scanBusyRef.current = false;
+    }
+  };
+
+  // Escuta bipes do Honeywell quando o usuário JÁ está em /fila (sem recarregar a página!)
+  useEffect(() => {
+    const onMesaScan = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ batchId?: string }>).detail;
+      if (detail?.batchId) {
+        void handleMesaQrScan(detail.batchId, false);
+      }
+    };
+    window.addEventListener(MESA_SCAN_EVENT, onMesaScan);
+    return () => window.removeEventListener(MESA_SCAN_EVENT, onMesaScan);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Processa `?mesa=<batchId>` quando chega em /fila pelo celular ou pelo Honeywell vindo de outra tela
+  useEffect(() => {
+    if (isLoading || typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const mesaId = params.get("mesa");
+    if (!mesaId || handledUrlMesaRef.current === mesaId) return;
+    handledUrlMesaRef.current = mesaId;
+
+    // Remove `&scan=1` da barra de endereço para evitar re-acionar ao atualizar a página
+    if (params.has("scan")) {
+      params.delete("scan");
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+      window.history.replaceState({}, "", nextUrl);
+    }
+
+    void handleMesaQrScan(mesaId, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading]);
 
   // Contadores das 4 grandes abas de visão do operador
   const tabCounts = useMemo(() => {
@@ -1347,14 +1570,21 @@ export default function FilaPage() {
         {/* Cabeçalho */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-lg sm:text-xl font-semibold text-white tracking-tight flex items-center gap-2">
                 <Layers className="w-5 h-5 text-cyan-400" />
                 Fila de Impressão 3D
               </h1>
+              <span
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold"
+                title="Bipe o QR Code da comanda com o leitor Honeywell: 1º vai p/ mesa · 2º escolhe resina/inicia · 3º finaliza"
+              >
+                <ScanLine className="w-3 h-3" />
+                Leitor QR Honeywell ativo
+              </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Mesas, produção e falhas — tudo num só lugar.
+              Mesas, produção e falhas — bipe a comanda em qualquer tela para abrir, iniciar ou finalizar.
             </p>
           </div>
 
@@ -1975,17 +2205,37 @@ export default function FilaPage() {
                 .filter(Boolean) as ActiveRunInfo[];
               const firstRun = batchRuns[0];
 
+              const isHighlighted = Boolean(group.batchId && highlightedBatchId === group.batchId);
+
               return (
                 <div
                   key={group.key}
+                  data-batch-id={group.batchId || ""}
                   className={`bg-slate-900/50 border rounded-2xl overflow-hidden transition ${
-                    group.isPrinting
+                    isHighlighted
+                      ? "border-cyan-400 ring-2 ring-cyan-400/70 bg-cyan-950/20 shadow-lg shadow-cyan-500/20"
+                      : group.isPrinting
                       ? "border-cyan-500/70 shadow-md shadow-cyan-950/20"
                       : group.derived === "ERRO"
                       ? "border-rose-900/80 bg-rose-950/10"
                       : "border-slate-800 hover:border-slate-700"
                   }`}
                 >
+                  {isHighlighted && (
+                    <div className="px-3.5 py-1.5 bg-cyan-500/20 border-b border-cyan-500/40 flex items-center justify-between gap-2 text-[11px] font-bold text-cyan-200 flex-wrap">
+                      <span className="flex items-center gap-1.5">
+                        <ScanLine className="w-3.5 h-3.5 text-cyan-300" />
+                        Mesa bipada pelo QR Code
+                      </span>
+                      <span className="text-cyan-100">
+                        {group.isPrinting
+                          ? "Bipe novamente para FINALIZAR e liberar a impressora"
+                          : group.derived === "CONCLUIDO"
+                          ? "Impressão já finalizada"
+                          : "Bipe novamente para escolher a resina e INICIAR impressão"}
+                      </span>
+                    </div>
+                  )}
                   {/* Cabeçalho da Mesa de Impressão */}
                   <div
                     onClick={() => toggleExpandBatch(group.key)}
@@ -2050,10 +2300,9 @@ export default function FilaPage() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            setResinModalOpenedByScan(false);
                             setBatchToPrintDirectly(group);
-                            setSelectedPrinterForBatch(
-                              group.printer_id || (printers[0]?.id || "")
-                            );
+                            setSelectedPrinterForBatch(resolvePrinterIdForGroup(group, printers));
                           }}
                           disabled={group.printableCount === 0}
                           size="sm"
@@ -3151,22 +3400,43 @@ export default function FilaPage() {
           onOpenChange={(open) => {
             if (!open) {
               setBatchToPrintDirectly(null);
+              setResinModalOpenedByScan(false);
               setSelectedResinBatchId("");
               setEligibleResins([]);
             }
           }}
-          title={`Enviar ${batchToPrintDirectly?.title || "Mesa"} para Impressora`}
+          title={
+            resinModalOpenedByScan
+              ? `Selecione a Resina — ${batchToPrintDirectly?.title || "Mesa"}`
+              : `Enviar ${batchToPrintDirectly?.title || "Mesa"} para Impressora`
+          }
         >
           <div className="space-y-4">
+            {resinModalOpenedByScan && (
+              <div className="rounded-xl bg-cyan-950/50 border border-cyan-500/40 px-3 py-2 text-xs text-cyan-200 flex items-center gap-2">
+                <ScanLine className="w-4 h-4 text-cyan-300 shrink-0" />
+                <span>
+                  <strong>Leitor QR Honeywell:</strong> a impressora da mesa já veio preenchida. Escolha a resina abaixo e clique em <strong>Iniciar Impressão</strong> (ou bipe novamente para confirmar).
+                </span>
+              </div>
+            )}
+
             <p className="text-xs text-slate-300">
               Você está prestes a colocar a <strong>{batchToPrintDirectly?.title}</strong> em impressão.
               Todos os {batchToPrintDirectly?.printableCount} arquivos prontos desta mesa serão impressos juntos na impressora selecionada.
             </p>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-200 block">
-                Selecione a Impressora da Mesa *
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-200 block">
+                  Impressora da Mesa *
+                </label>
+                {batchToPrintDirectly?.printer_name && (
+                  <span className="text-[10px] font-bold text-cyan-300 bg-cyan-950/70 border border-cyan-500/30 px-2 py-0.5 rounded-full">
+                    Definida na Montagem: {batchToPrintDirectly.printer_name}
+                  </span>
+                )}
+              </div>
               {printers.length === 0 ? (
                 <p className="text-xs text-amber-400">Nenhuma impressora cadastrada ou ativa.</p>
               ) : (
@@ -3185,30 +3455,61 @@ export default function FilaPage() {
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-200 block">
-                Resina da Impressão *
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                <Droplets className="w-3.5 h-3.5 text-cyan-400" />
+                Selecione a Resina da Impressão *
               </label>
               {!selectedPrinterForBatch ? (
                 <p className="text-xs text-slate-500">Escolha primeiro a impressora.</p>
               ) : isLoadingResins ? (
                 <p className="text-xs text-slate-400">Buscando resinas calibradas...</p>
               ) : eligibleResins.length === 0 ? (
-                <p className="text-xs text-amber-400">
-                  Nenhuma resina calibrada para esta impressora. Calibre um lote antes para registrar o lote correto na ordem.
-                </p>
+                <div className="rounded-xl bg-amber-950/30 border border-amber-500/30 p-3 text-xs text-amber-300 space-y-1.5">
+                  <p>
+                    Nenhuma resina calibrada para esta impressora. Você ainda pode iniciar ou calibrar um lote em{" "}
+                    <Link href="/calibracoes/nova" className="underline font-bold text-amber-200">
+                      Nova Calibração
+                    </Link>
+                    .
+                  </p>
+                </div>
               ) : (
-                <select
-                  value={selectedResinBatchId}
-                  onChange={(e) => setSelectedResinBatchId(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-700 text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-cyan-400"
-                >
-                  {eligibleResins.map((r) => (
-                    <option key={`${r.resin_batch_id}-${r.calibration_id}`} value={r.calibration_id}>
-                      {r.brand} ({r.resin_type}) — Lote {r.lot} · cal #{r.calibration_number} ({r.layer_height}mm/{r.exposure_time}s)
-                    </option>
-                  ))}
-                </select>
+                <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                  {eligibleResins.map((r) => {
+                    const isPicked = selectedResinBatchId === r.calibration_id;
+                    return (
+                      <button
+                        key={`${r.resin_batch_id}-${r.calibration_id}`}
+                        type="button"
+                        onClick={() => setSelectedResinBatchId(r.calibration_id)}
+                        className={`w-full text-left px-3 py-2.5 rounded-xl border transition flex items-center justify-between gap-2 ${
+                          isPicked
+                            ? "bg-cyan-500/20 border-cyan-400 text-white ring-1 ring-cyan-400/50"
+                            : "bg-slate-900/80 border-slate-800 text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">
+                            {r.brand} · {r.resin_type}
+                          </div>
+                          <div className="text-[10.5px] text-slate-400 font-mono">
+                            Lote {r.lot} · Cal #{r.calibration_number} · {r.layer_height}mm / {r.exposure_time}s
+                          </div>
+                        </div>
+                        <span
+                          className={`w-5 h-5 rounded-full flex items-center justify-center border shrink-0 ${
+                            isPicked
+                              ? "bg-cyan-400 border-cyan-400 text-slate-950"
+                              : "border-slate-600"
+                          }`}
+                        >
+                          {isPicked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
 
@@ -3216,7 +3517,10 @@ export default function FilaPage() {
               <div className="flex items-center gap-2">
                 <Button
                   variant="outline"
-                  onClick={() => setBatchToPrintDirectly(null)}
+                  onClick={() => {
+                    setBatchToPrintDirectly(null);
+                    setResinModalOpenedByScan(false);
+                  }}
                   className="border-slate-700 text-slate-300 rounded-full text-xs h-9"
                 >
                   Cancelar
@@ -3224,8 +3528,9 @@ export default function FilaPage() {
                 <Button
                   onClick={handleDirectBatchPrint}
                   disabled={!selectedPrinterForBatch || isStartingBatchPrint}
-                  className="bg-white hover:bg-slate-200 text-slate-950 font-bold rounded-full text-xs h-9 px-5 gap-1.5 shadow"
+                  className="bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black rounded-full text-xs h-9 px-5 gap-1.5 shadow"
                 >
+                  <Play className="w-3.5 h-3.5 fill-current" />
                   {isStartingBatchPrint ? "Iniciando..." : "Iniciar Impressão"}
                 </Button>
               </div>

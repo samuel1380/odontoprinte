@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth-context";
 import { Sidebar } from "./sidebar";
 import { Topbar } from "./topbar";
 import { AICopilotDrawer } from "@/components/ai/ai-copilot-drawer";
+import { HoneywellScannerListener } from "./HoneywellScannerListener";
 import { toast } from "sonner";
 
 interface AppShellProps {
@@ -73,6 +74,9 @@ export function AppShell({ children }: AppShellProps) {
           {children}
         </main>
       </div>
+
+      {/* Listener global do leitor QR/2D Honeywell (funciona em todas as telas!) */}
+      <HoneywellScannerListener />
 
       {/* Assistente IA Copiloto OdontoPrint acessível em todo o sistema */}
       <AICopilotDrawer />
