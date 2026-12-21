@@ -1,27 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import {
-  computeRotatedBounds,
-  rotPt,
-  type PlacedItem,
-} from "@/lib/plate-nesting";
+import type { PlacedItem } from "@/lib/plate-nesting";
 import {
   checkPlateCollisions,
   type CollisionReport,
 } from "@/lib/plate-nesting-engine";
+import { PlateWebGLView } from "./PlateWebGLView";
 import {
-  Compass,
   Lock,
   Unlock,
   RotateCcw,
   RotateCw,
-  ZoomIn,
-  ZoomOut,
   Move,
   AlertTriangle,
   X,
-  Eye,
   Trash2,
 } from "lucide-react";
 
@@ -167,15 +160,6 @@ export function PlateCanvas({
   // Estado visual leve para cursor e HUD
   const [cursorStyle, setCursorStyle] = useState<"default" | "grab" | "grabbing" | "rotate">("default");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-
-  // Estado da câmera 3D
-  const [yaw, setYaw] = useState<number>(-0.48);
-  const [pitch, setPitch] = useState<number>(0.62);
-  const [zoom, setZoom] = useState<number>(1.05);
-  const isOrbitingRef = useRef(false);
-  const orbitMovedRef = useRef(false);
-  const lastMouseRef = useRef({ x: 0, y: 0 });
-  const badgeBoxes3DRef = useRef<BadgeHitBox[]>([]);
 
   // Transformação de coordenadas do canvas 2D
   const layout2DRef = useRef({
@@ -765,29 +749,10 @@ export function PlateCanvas({
     return null;
   };
 
-  // Pointer Events unificados (mouse, trackpad e touch com Pointer Capture!)
+  // Pointer Events unificados para o editor 2D (mouse, trackpad e touch com Pointer Capture!)
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-
-    if (viewMode === "3d") {
-      // Verifica clique numa pílula de nome em 3D antes de iniciar órbita
-      const rect = canvas.getBoundingClientRect();
-      const lx = ((e.clientX - rect.left) / rect.width) * 900;
-      const ly = ((e.clientY - rect.top) / rect.height) * 540;
-      for (let i = badgeBoxes3DRef.current.length - 1; i >= 0; i--) {
-        const b = badgeBoxes3DRef.current[i];
-        if (lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h) {
-          onSelect(b.id);
-          return;
-        }
-      }
-      isOrbitingRef.current = true;
-      orbitMovedRef.current = false;
-      lastMouseRef.current = { x: e.clientX, y: e.clientY };
-      canvas.setPointerCapture(e.pointerId);
-      return;
-    }
 
     const pt = clientTo2D(e.clientX, e.clientY);
     if (!pt) return;
@@ -851,17 +816,6 @@ export function PlateCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (viewMode === "3d") {
-      if (!isOrbitingRef.current) return;
-      const dx = e.clientX - lastMouseRef.current.x;
-      const dy = e.clientY - lastMouseRef.current.y;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) orbitMovedRef.current = true;
-      lastMouseRef.current = { x: e.clientX, y: e.clientY };
-      setYaw((prev) => prev + dx * 0.008);
-      setPitch((prev) => Math.max(0.05, Math.min(Math.PI / 2 - 0.02, prev + dy * 0.008)));
-      return;
-    }
-
     const pt = clientTo2D(e.clientX, e.clientY);
     if (!pt) return;
 
@@ -911,16 +865,6 @@ export function PlateCanvas({
 
   const finishInteraction = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (viewMode === "3d") {
-      isOrbitingRef.current = false;
-      try {
-        canvas?.releasePointerCapture(e.pointerId);
-      } catch {
-        //
-      }
-      return;
-    }
-
     const live = liveRef.current;
     if (!live) return;
 
@@ -952,280 +896,18 @@ export function PlateCanvas({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (viewMode === "3d") {
-      e.preventDefault();
-      const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      setZoom((prev) => Math.max(0.45, Math.min(3.5, +(prev * factor).toFixed(2))));
-      return;
-    }
     if (selectedId && (e.shiftKey || e.altKey)) {
       e.preventDefault();
       onRotatePiece(selectedId, e.deltaY < 0 ? 5 : -5);
     }
   };
 
-  const apply3DPreset = (preset: "iso" | "top" | "front") => {
-    if (preset === "iso") {
-      setYaw(-0.48);
-      setPitch(0.62);
-      setZoom(1.05);
-    } else if (preset === "top") {
-      setYaw(0);
-      setPitch(Math.PI / 2 - 0.02);
-      setZoom(1.12);
-    } else {
-      setYaw(0);
-      setPitch(0.18);
-      setZoom(1.05);
-    }
-  };
-
-  // Dispara renderização 2D ou 3D quando props mudam
+  // Dispara renderização 2D sempre que props mudam (o modo 3D usa WebGL dedicado em PlateWebGLView!)
   useEffect(() => {
     if (viewMode === "2d") {
       draw2DFrame();
-      return;
     }
-
-    const canvas = canvasRef.current;
-    if (!canvas || !(plateW > 0 && plateD > 0)) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const dpr = typeof window !== "undefined" ? Math.min(2, window.devicePixelRatio || 1) : 1;
-    const logicalW = 900;
-    const logicalH = 540;
-    canvas.width = Math.round(logicalW * dpr);
-    canvas.height = Math.round(logicalH * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-    ctx.fillStyle = "#060a12";
-    ctx.fillRect(0, 0, logicalW, logicalH);
-
-    const cx = plateW / 2;
-    const cy = plateD / 2;
-    const cz = (maxModelZ || 18) / 2;
-    const maxDim = Math.max(plateW, plateD, maxModelZ || 20, Math.hypot(plateW, plateD) * 0.72);
-    const baseScale = Math.min((logicalW - 90) / maxDim, (logicalH - 90) / maxDim);
-    const S = baseScale * zoom;
-
-    const cosY = Math.cos(yaw);
-    const sinY = Math.sin(yaw);
-    const cosP = Math.cos(pitch);
-    const sinP = Math.sin(pitch);
-
-    const project = (x: number, y: number, z: number) => {
-      const dx = x - cx;
-      const dy = y - cy;
-      const dz = z - cz;
-      const rx = dx * cosY - dy * sinY;
-      const ry = dx * sinY + dy * cosY;
-      const px = rx;
-      const py = ry * sinP - dz * cosP;
-      return { x: logicalW / 2 + px * S, y: logicalH / 2 + py * S };
-    };
-
-    const p0 = project(0, 0, 0);
-    const p1 = project(plateW, 0, 0);
-    const p2 = project(plateW, plateD, 0);
-    const p3 = project(0, plateD, 0);
-
-    ctx.fillStyle = "rgba(17, 24, 39, 0.92)";
-    ctx.strokeStyle = "#475569";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.lineTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.lineTo(p3.x, p3.y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
-    ctx.lineWidth = 0.8;
-    for (let gx = 20; gx < plateW; gx += 20) {
-      const a = project(gx, 0, 0);
-      const b = project(gx, plateD, 0);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-    }
-    for (let gy = 20; gy < plateD; gy += 20) {
-      const a = project(0, gy, 0);
-      const b = project(plateW, gy, 0);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-    }
-
-    const m0 = project(margin, margin, 0);
-    const m1 = project(plateW - margin, margin, 0);
-    const m2 = project(plateW - margin, plateD - margin, 0);
-    const m3 = project(margin, plateD - margin, 0);
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(m0.x, m0.y);
-    ctx.lineTo(m1.x, m1.y);
-    ctx.lineTo(m2.x, m2.y);
-    ctx.lineTo(m3.x, m3.y);
-    ctx.closePath();
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    const frontPt = project(plateW / 2, plateD + 8, 0);
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "bold 10px sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("FRENTE", frontPt.x, frontPt.y);
-
-    const lx = 0.42;
-    const ly = 0.52;
-    const lz = 0.74;
-    const boxes3D: BadgeHitBox[] = [];
-
-    placed.forEach((p, idx) => {
-      const triangles = trianglesById.get(p.id);
-      const hasError = collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
-      const isSelected = p.id === selectedId;
-      const colorHex = hasError ? "#fb7185" : PLATE_COLORS[idx % PLATE_COLORS.length];
-      const [cr, cg, cb] = hexToRgb(colorHex);
-      let badgeZ = 16;
-
-      if (triangles && triangles.length >= 9) {
-        const bounds = computeRotatedBounds(triangles, p.angle);
-        const tx = p.x - bounds.minX;
-        const ty = p.y - bounds.minY;
-        const drop = bounds.minZ;
-        badgeZ = Math.max(12, bounds.maxZ - bounds.minZ) + 4;
-        const triCount = Math.floor(triangles.length / 9);
-        const step = Math.max(1, Math.floor(triCount / 5000));
-
-        for (let t = 0; t < triCount; t += step) {
-          const off = t * 9;
-          const aRot = rotPt(triangles[off], triangles[off + 1], p.angle);
-          const bRot = rotPt(triangles[off + 3], triangles[off + 4], p.angle);
-          const cRot = rotPt(triangles[off + 6], triangles[off + 7], p.angle);
-
-          const ax = aRot.x + tx;
-          const ay = aRot.y + ty;
-          const az = triangles[off + 2] - drop;
-          const bx = bRot.x + tx;
-          const by = bRot.y + ty;
-          const bz = triangles[off + 5] - drop;
-          const cx3 = cRot.x + tx;
-          const cy3 = cRot.y + ty;
-          const cz3 = triangles[off + 8] - drop;
-
-          const abx = bx - ax;
-          const aby = by - ay;
-          const abz = bz - az;
-          const acx = cx3 - ax;
-          const acy = cy3 - ay;
-          const acz = cz3 - az;
-
-          let nx = aby * acz - abz * acy;
-          let ny = abz * acx - abx * acz;
-          let nz = abx * acy - aby * acx;
-          const nLen = Math.hypot(nx, ny, nz);
-          if (nLen > 1e-5) {
-            nx /= nLen;
-            ny /= nLen;
-            nz /= nLen;
-          }
-
-          const rotNy = nx * sinY + ny * cosY;
-          const camNz = rotNy * sinP - nz * cosP;
-          if (camNz < -0.05) continue;
-
-          const diffuse = Math.max(0, nx * lx + ny * ly + nz * lz);
-          const light = 0.28 + 0.72 * diffuse;
-          const mix = isSelected ? 0.65 : hasError ? 0.72 : 0.36;
-          const r = Math.round((130 * (1 - mix) + cr * mix) * light);
-          const g = Math.round((145 * (1 - mix) + cg * mix) * light);
-          const b = Math.round((165 * (1 - mix) + cb * mix) * light);
-          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.94)`;
-
-          const ptA = project(ax, ay, az);
-          const ptB = project(bx, by, bz);
-          const ptC = project(cx3, cy3, cz3);
-
-          ctx.beginPath();
-          ctx.moveTo(ptA.x, ptA.y);
-          ctx.lineTo(ptB.x, ptB.y);
-          ctx.lineTo(ptC.x, ptC.y);
-          ctx.closePath();
-          ctx.fill();
-        }
-      } else {
-        const b0 = project(p.x, p.y, 0);
-        const b1 = project(p.x + p.placedW, p.y, 0);
-        const b2 = project(p.x + p.placedW, p.y + p.placedD, 0);
-        const b3 = project(p.x, p.y + p.placedD, 0);
-        ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, 0.55)`;
-        ctx.strokeStyle = colorHex;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(b0.x, b0.y);
-        ctx.lineTo(b1.x, b1.y);
-        ctx.lineTo(b2.x, b2.y);
-        ctx.lineTo(b3.x, b3.y);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-      }
-
-      // Etiqueta em pílula com NOME DO PACIENTE sobre o modelo 3D (clicável!)
-      const labelText = displayLabelById.get(p.id) || p.label || `M${idx + 1}`;
-      const badgePt = project(p.x + p.placedW / 2, p.y + p.placedD / 2, badgeZ);
-      ctx.font = `bold ${isSelected ? 10.5 : 10}px ui-sans-serif, system-ui, sans-serif`;
-      const tw = ctx.measureText(labelText).width;
-      const pw = Math.max(38, tw + 14);
-      const ph = 19;
-      const px = badgePt.x - pw / 2;
-      const py = badgePt.y - ph / 2;
-
-      ctx.fillStyle = hasError
-        ? "rgba(136, 19, 55, 0.94)"
-        : isSelected
-        ? "rgba(8, 47, 73, 0.96)"
-        : "rgba(9, 15, 28, 0.88)";
-      drawRoundedPill(ctx, px, py, pw, ph, ph / 2);
-      ctx.fill();
-      ctx.strokeStyle = hasError ? "#fda4af" : isSelected ? "#ffffff" : colorHex;
-      ctx.lineWidth = isSelected ? 1.8 : 1.3;
-      ctx.stroke();
-
-      ctx.fillStyle = "#ffffff";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(labelText, badgePt.x, badgePt.y + 0.5);
-
-      boxes3D.push({ id: p.id, x: px, y: py, w: pw, h: ph });
-    });
-
-    badgeBoxes3DRef.current = boxes3D;
-  }, [
-    viewMode,
-    draw2DFrame,
-    plateW,
-    plateD,
-    margin,
-    placed,
-    trianglesById,
-    displayLabelById,
-    selectedId,
-    collisions,
-    maxModelZ,
-    yaw,
-    pitch,
-    zoom,
-  ]);
+  }, [viewMode, draw2DFrame]);
 
   const selectedPiece = selectedId ? placed.find((p) => p.id === selectedId) || null : null;
   const selectedLocked = selectedId ? lockedIds.has(selectedId) : false;
@@ -1234,9 +916,7 @@ export function PlateCanvas({
     : false;
 
   const canvasCursorClass =
-    viewMode === "3d"
-      ? "cursor-grab active:cursor-grabbing"
-      : cursorStyle === "grabbing"
+    cursorStyle === "grabbing"
       ? "cursor-grabbing"
       : cursorStyle === "rotate"
       ? "cursor-crosshair"
@@ -1246,80 +926,41 @@ export function PlateCanvas({
 
   return (
     <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-[#060a12] flex items-center justify-center min-h-[400px] sm:min-h-[500px]">
-      <canvas
-        ref={canvasRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={finishInteraction}
-        onPointerCancel={finishInteraction}
-        onWheel={handleWheel}
-        style={{ touchAction: "none" }}
-        className={`w-full h-auto max-h-[540px] object-contain block select-none ${canvasCursorClass}`}
-        role="img"
-        aria-label="Mapa interativo da chapa com os modelos identificados pelo nome do paciente"
-      />
+      {viewMode === "3d" ? (
+        <PlateWebGLView
+          plateW={plateW}
+          plateD={plateD}
+          margin={margin}
+          placed={placed}
+          trianglesById={trianglesById}
+          displayLabelById={displayLabelById}
+          lockedIds={lockedIds}
+          selectedId={selectedId}
+          collisions={collisions}
+          maxModelZ={maxModelZ}
+          onSelect={onSelect}
+        />
+      ) : (
+        <>
+          <canvas
+            ref={canvasRef}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishInteraction}
+            onPointerCancel={finishInteraction}
+            onWheel={handleWheel}
+            style={{ touchAction: "none" }}
+            className={`w-full h-auto max-h-[540px] object-contain block select-none ${canvasCursorClass}`}
+            role="img"
+            aria-label="Mapa interativo da chapa com os modelos identificados pelo nome do paciente"
+          />
 
-      {/* Dica superior esquerda */}
-      <div className="absolute top-3 left-3 bg-slate-950/85 backdrop-blur-md border border-slate-800/90 px-2.5 py-1 rounded-lg text-[10px] text-slate-300 pointer-events-none flex items-center gap-1.5">
-        {viewMode === "2d" ? (
-          <>
+          {/* Dica superior esquerda do editor 2D */}
+          <div className="absolute top-3 left-3 bg-slate-950/85 backdrop-blur-md border border-slate-800/90 px-2.5 py-1 rounded-lg text-[10px] text-slate-300 pointer-events-none flex items-center gap-1.5">
             <Move className="w-3 h-3 text-cyan-400" />
             <span>Arraste qualquer peça ou nome · Puxe a bolinha para girar 360° · Del apaga</span>
-          </>
-        ) : (
-          <>
-            <Compass className="w-3 h-3 text-cyan-400" />
-            <span>Arraste para girar a câmera · Clique no nome para selecionar · Roda = zoom</span>
-          </>
-        )}
-      </div>
-
-      {/* Controles flutuantes de câmera no modo 3D */}
-      {viewMode === "3d" && (
-        <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10">
-          <div className="flex items-center gap-0.5 bg-slate-950/85 backdrop-blur-md border border-slate-800 p-1 rounded-lg shadow-lg text-[10px]">
-            {[
-              { id: "top" as const, label: "Topo" },
-              { id: "iso" as const, label: "3D" },
-              { id: "front" as const, label: "Frente" },
-            ].map((pr) => (
-              <button
-                key={pr.id}
-                type="button"
-                onClick={() => apply3DPreset(pr.id)}
-                className="px-2 py-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 transition font-semibold"
-              >
-                {pr.label}
-              </button>
-            ))}
           </div>
-          <div className="flex flex-col gap-1 bg-slate-950/85 backdrop-blur-md border border-slate-800 p-1 rounded-lg shadow-lg">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(3.5, +(z + 0.2).toFixed(2)))}
-              title="Aproximar"
-              className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
-            >
-              <ZoomIn className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(0.45, +(z - 0.2).toFixed(2)))}
-              title="Afastar"
-              className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
-            >
-              <ZoomOut className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => apply3DPreset("iso")}
-              title="Resetar câmera"
-              className="p-1.5 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
-            >
-              <Eye className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
+        </>
       )}
 
       {/* Barra flutuante da peça selecionada (funciona em 2D e 3D — com botão Remover da mesa!) */}
