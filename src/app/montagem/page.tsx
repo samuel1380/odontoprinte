@@ -21,6 +21,10 @@ import {
   type PlacedItem,
 } from "@/lib/plate-nesting";
 import {
+  buildMultiObject3mf,
+  buildSeparateStlsZip,
+} from "@/lib/plate-export";
+import {
   JIGSAW_PRESETS,
   buildRotatedPlacedPixels,
   checkPlateCollisions,
@@ -70,6 +74,8 @@ import {
   ShieldAlert,
   CheckCircle2,
   Puzzle,
+  Package,
+  Boxes,
 } from "lucide-react";
 
 interface UploadModel {
@@ -137,6 +143,7 @@ export default function MontagemPage() {
   // Ações de exportação e fila
   const [copied, setCopied] = useState(false);
   const [building, setBuilding] = useState(false);
+  const [buildingMode, setBuildingMode] = useState<"3mf" | "zip" | "stl" | "supports" | null>(null);
   const [sendingToQueue, setSendingToQueue] = useState(false);
   const [worksheetOpen, setWorksheetOpen] = useState(false);
 
@@ -726,10 +733,10 @@ export default function MontagemPage() {
     }
   };
 
-  const downloadStl = async () => {
+  const getExportableParts = () => {
     if (!activePlate || activePlate.placed.length === 0) {
       toast.error("Nada posicionado para baixar.");
-      return;
+      return null;
     }
     const withGeo = activePlate.placed.filter((p) => trianglesById.current.get(p.id));
     const missing = activePlate.placed.filter((p) => !trianglesById.current.get(p.id));
@@ -737,13 +744,114 @@ export default function MontagemPage() {
       toast.error(
         "Nenhum modelo com geometria STL lida (OBJ/3MF e medidas manuais aparecem só no mapa)."
       );
-      return;
+      return null;
     }
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    const plateTag =
+      multiResult && multiResult.plates.length > 1 ? `-mesa${activePlateIdx + 1}` : "";
+    const printerSlug = (printer?.name || "chapa").replace(/\s+/g, "-").toLowerCase();
+    return { withGeo, missing, stamp, plateTag, printerSlug };
+  };
+
+  const triggerDownload = (blob: Blob, fileName: string) => {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  /** Exportação principal: .3MF Multi-Objeto (1 único arquivo onde CADA paciente vem separado e móvel!) */
+  const download3mf = async () => {
+    const info = getExportableParts();
+    if (!info) return;
     setBuilding(true);
+    setBuildingMode("3mf");
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      const bytes = await buildMultiObject3mf(
+        info.withGeo.map((p) => ({
+          positions: trianglesById.current.get(p.id)!,
+          x: p.x,
+          y: p.y,
+          angle: p.angle,
+          dropToBed: true,
+          name: displayLabelById.get(p.id) || fullLabelById.get(p.id) || p.label,
+        })),
+        {
+          plateW: effW,
+          plateD: effD,
+          plateLabel: `${printer?.name || "Mesa"} — Mesa ${activePlateIdx + 1}`,
+        }
+      );
+      const blob = new Blob([bytes as BlobPart], { type: "model/3mf" });
+      triggerDownload(blob, `mesa-${info.printerSlug}${info.plateTag}-separados-${info.stamp}.3mf`);
+      if (info.missing.length > 0) {
+        toast.warning(
+          `3MF baixado com ${info.withGeo.length} modelo(s) separados. ${info.missing.length} sem STL ficaram de fora.`
+        );
+      } else {
+        toast.success(
+          `Mesa ${activePlateIdx + 1} (.3MF) baixada com ${info.withGeo.length} modelos SEPARADOS — você pode mover e editar cada um no fatiador!`
+        );
+      }
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Falha ao gerar o arquivo 3MF.");
+    } finally {
+      setBuilding(false);
+      setBuildingMode(null);
+    }
+  };
+
+  /** Exportação universal: .ZIP com 1 arquivo .STL individual por paciente (já girado e posicionado!) */
+  const downloadSeparateZip = async () => {
+    const info = getExportableParts();
+    if (!info) return;
+    setBuilding(true);
+    setBuildingMode("zip");
+    try {
+      await new Promise((r) => setTimeout(r, 25));
+      const bytes = buildSeparateStlsZip(
+        info.withGeo.map((p) => ({
+          positions: trianglesById.current.get(p.id)!,
+          x: p.x,
+          y: p.y,
+          angle: p.angle,
+          dropToBed: true,
+          name: displayLabelById.get(p.id) || fullLabelById.get(p.id) || p.label,
+        })),
+        {
+          plateW: effW,
+          plateD: effD,
+          plateLabel: `${printer?.name || "Mesa"} — Mesa ${activePlateIdx + 1}`,
+        }
+      );
+      const blob = new Blob([bytes as BlobPart], { type: "application/zip" });
+      triggerDownload(blob, `mesa-${info.printerSlug}${info.plateTag}-stls-separados-${info.stamp}.zip`);
+      toast.success(
+        `ZIP baixado com ${info.withGeo.length} arquivos .STL separados (1 por paciente, já girados e em Z=0)!`
+      );
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Falha ao gerar o ZIP de STLs.");
+    } finally {
+      setBuilding(false);
+      setBuildingMode(null);
+    }
+  };
+
+  /** Exportação clássica opcional: .STL único fundido */
+  const downloadStl = async () => {
+    const info = getExportableParts();
+    if (!info) return;
+    setBuilding(true);
+    setBuildingMode("stl");
     try {
       await new Promise((r) => setTimeout(r, 25));
       const buffer = buildPositionedStl(
-        withGeo.map((p) => ({
+        info.withGeo.map((p) => ({
           positions: trianglesById.current.get(p.id)!,
           x: p.x,
           y: p.y,
@@ -752,28 +860,19 @@ export default function MontagemPage() {
         }))
       );
       const blob = new Blob([buffer], { type: "model/stl" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
-      const plateTag =
-        multiResult && multiResult.plates.length > 1 ? `-mesa${activePlateIdx + 1}` : "";
-      a.href = url;
-      a.download = `mesa-${(printer?.name || "chapa").replace(/\s+/g, "-").toLowerCase()}${plateTag}-${stamp}.stl`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 5000);
-      if (missing.length > 0) {
+      triggerDownload(blob, `mesa-${info.printerSlug}${info.plateTag}-unificado-${info.stamp}.stl`);
+      if (info.missing.length > 0) {
         toast.warning(
-          `Mesa baixada com ${withGeo.length} modelo(s). ${missing.length} sem STL ficaram de fora.`
+          `STL unificado baixado com ${info.withGeo.length} modelo(s). ${info.missing.length} sem STL ficaram de fora.`
         );
       } else {
-        toast.success(`Mesa ${activePlateIdx + 1} baixada (${withGeo.length} peças rente à mesa)!`);
+        toast.success(`STL unificado da Mesa ${activePlateIdx + 1} baixado (${info.withGeo.length} peças)!`);
       }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Falha ao gerar o arquivo.");
     } finally {
       setBuilding(false);
+      setBuildingMode(null);
     }
   };
 
@@ -788,6 +887,7 @@ export default function MontagemPage() {
       return;
     }
     setBuilding(true);
+    setBuildingMode("supports");
     try {
       await new Promise((r) => setTimeout(r, 20));
       const buffer = buildPositionedStl(
@@ -814,6 +914,7 @@ export default function MontagemPage() {
       router.push("/suportes");
     } finally {
       setBuilding(false);
+      setBuildingMode(null);
     }
   };
 
@@ -1742,34 +1843,62 @@ export default function MontagemPage() {
                   <div className="flex items-center gap-2">
                     <Button
                       size="sm"
+                      onClick={download3mf}
+                      disabled={building || activePlate.placed.length === 0}
+                      className="gap-1.5 font-bold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded-full text-xs h-9 flex-1 disabled:opacity-40"
+                      title="1 único arquivo .3MF onde cada paciente vem como objeto separado na posição exata (dá para mover e apagar um por um no fatiador!)"
+                    >
+                      <Boxes className="w-4 h-4" />
+                      {buildingMode === "3mf"
+                        ? "Gerando .3MF..."
+                        : `Baixar Separados (.3MF)`}
+                    </Button>
+                    <Button
+                      size="sm"
                       onClick={sendToSupports}
                       disabled={building || activePlate.placed.length === 0}
                       className="gap-1.5 font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full text-xs h-9 flex-1 disabled:opacity-40"
                     >
                       <Anchor className="w-4 h-4" />
-                      Adicionar Suportes 3D
+                      {buildingMode === "supports" ? "Preparando..." : "Suportes 3D"}
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={downloadSeparateZip}
+                      disabled={building || activePlate.placed.length === 0}
+                      className="gap-1.5 font-bold rounded-full border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 text-xs h-8 flex-1 disabled:opacity-40"
+                      title="Baixa uma pasta .ZIP com 1 arquivo .STL independente por paciente, já girado, nivelado em Z=0 e posicionado"
+                    >
+                      <Package className="w-3.5 h-3.5" />
+                      {buildingMode === "zip" ? "Gerando .ZIP..." : "STLs Individuais (.ZIP)"}
                     </Button>
                     <Button
                       size="sm"
+                      variant="outline"
                       onClick={downloadStl}
                       disabled={building || activePlate.placed.length === 0}
-                      className="gap-1.5 font-bold bg-white hover:bg-slate-200 text-slate-950 rounded-full text-xs h-9 flex-1 disabled:opacity-40"
+                      className="gap-1.5 rounded-full border-slate-700 text-slate-300 hover:bg-slate-800 text-xs h-8 disabled:opacity-40"
+                      title="Baixa todos os modelos fundidos em 1 único arquivo .STL (modo clássico)"
                     >
-                      <Download className="w-4 h-4" />
-                      {building ? "Gerando..." : `Baixar Mesa ${activePlateIdx + 1}`}
+                      <Download className="w-3.5 h-3.5" />
+                      {buildingMode === "stl" ? "Gerando..." : "STL Unificado"}
                     </Button>
                   </div>
                   <Button
                     size="sm"
                     variant="outline"
                     onClick={copyMap}
-                    className="rounded-full border-slate-700 text-slate-200 text-xs h-9 gap-1.5"
+                    className="rounded-full border-slate-700 text-slate-200 text-xs h-8 gap-1.5"
                   >
                     {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                     {copied ? "Copiado!" : "Copiar posições da mesa"}
                   </Button>
-                  <p className="text-[10px] text-slate-500">
-                    O STL sai exatamente nas coordenadas e rotações mostradas acima, com todas as bases niveladas em Z=0 (rente à mesa).
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    <strong className="text-cyan-300">.3MF Separados</strong> abre todos na posição exata como peças soltas (move/deleta 1 por 1). Se sua versão do Halot Box agrupar o .3MF, use{" "}
+                    <strong className="text-slate-200">STLs Individuais (.ZIP)</strong> — cada paciente sai em um arquivo .stl próprio com o nome no arquivo, já girado e em Z=0.
                   </p>
                 </div>
               </div>
