@@ -8,7 +8,13 @@ import {
   printReceiptHtml,
   renderMonochromePlateMapDataUrl,
   type ReceiptModelMeta,
+  type ThermalReceiptData,
 } from "@/lib/plate-receipt";
+import {
+  isWebSerialSupported,
+  pickAnySerialPortAndPrint,
+  printDirectToBematechUsb,
+} from "@/lib/bematech-usb";
 import { generateQRCodeSvg } from "@/lib/qrcode";
 import { Dialog } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -20,6 +26,7 @@ import {
   QrCode,
   RotateCw,
   Check,
+  Usb,
 } from "lucide-react";
 
 const SECTOR_PRESETS = [
@@ -79,11 +86,14 @@ export function ThermalReceiptModal({
   const [operator, setOperator] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
   const [printing, setPrinting] = useState<boolean>(false);
+  const [usbPrinting, setUsbPrinting] = useState<boolean>(false);
+  const [webSerialReady, setWebSerialReady] = useState<boolean>(false);
   const [printedAt, setPrintedAt] = useState<Date>(() => new Date());
 
   // Carrega preferências salvas do técnico / laboratório
   useEffect(() => {
     if (typeof window === "undefined") return;
+    setWebSerialReady(isWebSerialSupported());
     const savedSector = localStorage.getItem(LS_SECTOR);
     const savedResin = localStorage.getItem(LS_RESIN);
     const savedOp = localStorage.getItem(LS_OPERATOR);
@@ -147,36 +157,61 @@ export function ThermalReceiptModal({
     [includeQr, qrTargetUrl]
   );
 
+  const buildReceiptPayload = (now: Date): ThermalReceiptData => ({
+    printedAt: now,
+    printerName,
+    plateW,
+    plateD,
+    plateIndex,
+    totalPlates,
+    utilizationPct,
+    durationLabel,
+    completionLabel,
+    totalLayers,
+    maxZMm,
+    sector,
+    operator,
+    resin,
+    notes,
+    totalPieces: placed.length,
+    patientGroups,
+    mapImageDataUrl,
+    mapRotatedVertical: effectiveVertical,
+    paperFormat,
+    includeQrCode: includeQr,
+    qrTargetUrl,
+  });
+
+  const handlePrintDirectUsb = async (anyPort = false) => {
+    if (placed.length === 0) return;
+    setUsbPrinting(true);
+    try {
+      const now = new Date();
+      setPrintedAt(now);
+      const payload = buildReceiptPayload(now);
+      if (anyPort) {
+        await pickAnySerialPortAndPrint(payload);
+      } else {
+        await printDirectToBematechUsb(payload);
+      }
+      toast.success("Comanda enviada direto para a Bematech USB com corte automático!");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Erro na impressão USB direta.";
+      if (!/cancel|No port selected/i.test(msg)) {
+        toast.error(msg);
+      }
+    } finally {
+      setUsbPrinting(false);
+    }
+  };
+
   const handlePrint = async () => {
     if (placed.length === 0) return;
     setPrinting(true);
     try {
       const now = new Date();
       setPrintedAt(now);
-      const html = buildThermalReceiptHtml({
-        printedAt: now,
-        printerName,
-        plateW,
-        plateD,
-        plateIndex,
-        totalPlates,
-        utilizationPct,
-        durationLabel,
-        completionLabel,
-        totalLayers,
-        maxZMm,
-        sector,
-        operator,
-        resin,
-        notes,
-        totalPieces: placed.length,
-        patientGroups,
-        mapImageDataUrl,
-        mapRotatedVertical: effectiveVertical,
-        paperFormat,
-        includeQrCode: includeQr,
-        qrTargetUrl,
-      });
+      const html = buildThermalReceiptHtml(buildReceiptPayload(now));
       await printReceiptHtml(html);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Erro ao abrir a impressão.");
@@ -364,34 +399,79 @@ export function ThermalReceiptModal({
 
           {/* Dica rápida Bematech */}
           <div className="rounded-xl bg-cyan-950/30 border border-cyan-500/30 p-2.5 text-[10px] text-cyan-200/90 leading-relaxed">
-            <strong>Dica Bematech MP-4200 TH:</strong> na janela de impressão, selecione a{" "}
-            <strong>Bematech MP-4200 TH</strong>, deixe <strong>Margens: Nenhuma</strong> e{" "}
-            <strong>Escala: 100%</strong>. O papel já sai cortado certinho na guilhotina!
+            {paperFormat === "80mm" && webSerialReady ? (
+              <>
+                <strong>Sem driver do Windows!</strong> Clique em{" "}
+                <strong>Imprimir Direto USB (Bematech)</strong> e escolha a porta{" "}
+                <strong>Dispositivo Serial USB (COM)</strong> uma única vez — imprime o mapa e aciona a guilhotina direto!
+              </>
+            ) : (
+              <>
+                <strong>Dica Bematech MP-4200 TH:</strong> na janela de impressão, selecione a{" "}
+                <strong>Bematech MP-4200 TH</strong>, deixe <strong>Margens: Nenhuma</strong> e{" "}
+                <strong>Escala: 100%</strong>.
+              </>
+            )}
           </div>
 
-          {/* Botão principal de impressão */}
-          <div className="flex items-center gap-2 pt-1">
-            <Button
-              size="sm"
-              onClick={handlePrint}
-              disabled={printing || placed.length === 0}
-              className="flex-1 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black rounded-full h-10 text-xs gap-2 shadow-lg"
-            >
-              <Printer className="w-4 h-4" />
-              {printing
-                ? "Enviando..."
-                : paperFormat === "80mm"
-                ? "Imprimir na Bematech (80mm)"
-                : "Imprimir em A4"}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onOpenChange(false)}
-              className="rounded-full h-10 border-slate-700 text-slate-300 text-xs px-4"
-            >
-              Fechar
-            </Button>
+          {/* Botões de impressão (USB Direto + Spooler Windows) */}
+          <div className="space-y-2 pt-1">
+            {paperFormat === "80mm" && webSerialReady && (
+              <Button
+                size="sm"
+                onClick={() => handlePrintDirectUsb(false)}
+                disabled={usbPrinting || printing || placed.length === 0}
+                className="w-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black rounded-full h-10 text-xs gap-2 shadow-lg"
+              >
+                <Usb className="w-4 h-4" />
+                {usbPrinting
+                  ? "Imprimindo na Bematech USB..."
+                  : "Imprimir Direto USB (Bematech — Sem Driver)"}
+              </Button>
+            )}
+
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant={paperFormat === "80mm" && webSerialReady ? "outline" : "default"}
+                onClick={handlePrint}
+                disabled={printing || usbPrinting || placed.length === 0}
+                className={
+                  paperFormat === "80mm" && webSerialReady
+                    ? "flex-1 rounded-full h-9 border-slate-700 text-slate-200 hover:bg-slate-800 font-bold text-xs gap-1.5"
+                    : "flex-1 bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-black rounded-full h-10 text-xs gap-2 shadow-lg"
+                }
+              >
+                <Printer className="w-4 h-4" />
+                {printing
+                  ? "Enviando..."
+                  : paperFormat === "80mm"
+                  ? webSerialReady
+                    ? "Via Windows / PDF"
+                    : "Imprimir na Bematech (80mm)"
+                  : "Imprimir em A4"}
+              </Button>
+              {paperFormat === "80mm" && webSerialReady && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handlePrintDirectUsb(true)}
+                  disabled={usbPrinting || printing || placed.length === 0}
+                  title="Escolher manualmente outra porta COM USB"
+                  className="rounded-full h-9 border-slate-700 text-slate-300 hover:bg-slate-800 text-[11px] px-3"
+                >
+                  Trocar COM
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onOpenChange(false)}
+                className="rounded-full h-9 border-slate-700 text-slate-300 text-xs px-3.5"
+              >
+                Fechar
+              </Button>
+            </div>
           </div>
         </div>
 
