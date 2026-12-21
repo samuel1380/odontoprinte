@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/shell";
 import { PlateCanvas, PLATE_COLORS } from "@/components/montagem/PlateCanvas";
+import { ThermalReceiptModal } from "@/components/montagem/ThermalReceiptModal";
 import { OdontoPrintService } from "@/services/odontoprint-service";
 import type { PrinterWithStatus } from "@/types/domain";
 import {
@@ -43,10 +44,8 @@ import {
   buildPlateDisplayLabels,
 } from "@/lib/parse-filename";
 import { estimatePrintTime } from "@/lib/print-time";
-import { generateQRCodeSvg } from "@/lib/qrcode";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Dialog } from "@/components/ui/dialog";
 import { toast } from "sonner";
 import {
   LayoutGrid,
@@ -76,6 +75,7 @@ import {
   Puzzle,
   Package,
   Boxes,
+  Receipt,
 } from "lucide-react";
 
 interface UploadModel {
@@ -1109,10 +1109,11 @@ export default function MontagemPage() {
               variant="outline"
               onClick={() => setWorksheetOpen(true)}
               disabled={!activePlate || activePlate.placed.length === 0}
-              className="gap-1.5 font-bold border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 rounded-full text-xs h-9 px-3.5 disabled:opacity-40"
+              className="gap-1.5 font-bold border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 rounded-full text-xs h-9 px-3.5 disabled:opacity-40"
+              title="Imprimir comanda da mesa na Bematech MP-4200 TH (80 mm) ou folha A4 com pacientes e desenho da mesa"
             >
-              <FileText className="w-4 h-4 text-cyan-400" />
-              Ficha de Bancada
+              <Receipt className="w-4 h-4 text-cyan-300" />
+              Imprimir Comanda
             </Button>
             <Button
               size="sm"
@@ -1134,12 +1135,12 @@ export default function MontagemPage() {
             </Button>
             <Button
               size="sm"
-              onClick={downloadStl}
+              onClick={download3mf}
               disabled={!activePlate || activePlate.placed.length === 0 || building}
               className="gap-1.5 font-bold bg-white hover:bg-slate-200 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40"
             >
-              <Download className="w-4 h-4" />
-              {building ? "Gerando..." : "Baixar mesa (.stl)"}
+              <Boxes className="w-4 h-4" />
+              {buildingMode === "3mf" ? "Gerando .3MF..." : "Baixar Separados (.3MF)"}
             </Button>
           </div>
         </div>
@@ -1887,15 +1888,28 @@ export default function MontagemPage() {
                       {buildingMode === "stl" ? "Gerando..." : "STL Unificado"}
                     </Button>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={copyMap}
-                    className="rounded-full border-slate-700 text-slate-200 text-xs h-8 gap-1.5"
-                  >
-                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copied ? "Copiado!" : "Copiar posições da mesa"}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setWorksheetOpen(true)}
+                      disabled={activePlate.placed.length === 0}
+                      className="rounded-full border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 font-bold text-xs h-8 gap-1.5 flex-1 disabled:opacity-40"
+                      title="Imprimir comanda da mesa na Bematech MP-4200 TH (80 mm) com pacientes, trabalhos e desenho da mesa"
+                    >
+                      <Receipt className="w-3.5 h-3.5" />
+                      Imprimir Comanda (Bematech)
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={copyMap}
+                      className="rounded-full border-slate-700 text-slate-200 text-xs h-8 gap-1.5"
+                    >
+                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copied ? "Copiado!" : "Copiar mapa"}
+                    </Button>
+                  </div>
                   <p className="text-[10px] text-slate-400 leading-relaxed">
                     <strong className="text-cyan-300">.3MF Separados</strong> abre todos na posição exata como peças soltas (move/deleta 1 por 1). Se sua versão do Halot Box agrupar o .3MF, use{" "}
                     <strong className="text-slate-200">STLs Individuais (.ZIP)</strong> — cada paciente sai em um arquivo .stl próprio com o nome no arquivo, já girado e em Z=0.
@@ -1907,120 +1921,34 @@ export default function MontagemPage() {
         </div>
       </div>
 
-      {/* Modal Ficha de Bancada com QR Code */}
-      <Dialog
+      {/* Modal Comanda Térmica Bematech MP-4200 TH (80 mm) & A4 com desenho real da mesa */}
+      <ThermalReceiptModal
         open={worksheetOpen}
         onOpenChange={setWorksheetOpen}
-        title={`Ficha de Bancada & Ordem de Produção${multiResult && multiResult.plates.length > 1 ? ` — Mesa ${activePlateIdx + 1}` : ""}`}
-        description="Ficha física para controle de processo na bancada de pós-processamento, lavagem e cura."
-      >
-        <div className="space-y-4 pt-2 text-xs">
-          <div className="bg-slate-950 p-3.5 rounded-xl border border-slate-800 flex items-center justify-between gap-4">
-            <div className="space-y-1">
-              <p className="text-[10px] text-slate-400 font-mono uppercase">Ordem de Impressão</p>
-              <p className="font-bold text-white text-sm">
-                Mesa {activePlateIdx + 1} · {printer?.name || `${effW}×${effD} mm`}
-              </p>
-              <p className="text-[11px] text-slate-400">
-                Emitida em: {new Date().toLocaleDateString("pt-BR")} às{" "}
-                {new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
-              </p>
-              <div className="flex items-center gap-2 pt-1 text-[11px] flex-wrap">
-                <span className="text-cyan-300 font-semibold">
-                  {activePlate?.placed.length || 0} peças na chapa
-                </span>
-                <span className="text-slate-600">·</span>
-                <span className="text-purple-300 font-semibold">
-                  {printEstimate.formattedDuration} impressão
-                </span>
-                <span className="text-slate-600">·</span>
-                <span className="text-emerald-300 font-semibold">
-                  Término: {printEstimate.formattedCompletion}
-                </span>
-              </div>
-            </div>
-
-            <div className="shrink-0 bg-white p-2 rounded-xl shadow-md text-center">
-              <div
-                dangerouslySetInnerHTML={{
-                  __html: generateQRCodeSvg(
-                    typeof window !== "undefined"
-                      ? `${window.location.origin}/fila`
-                      : "https://odontoprint.app/fila",
-                    90
-                  ),
-                }}
-              />
-              <span className="text-[9px] text-slate-700 font-bold block mt-1">Ler na Fila</span>
-            </div>
-          </div>
-
-          <div className="border border-slate-800 rounded-xl overflow-hidden bg-slate-950 max-h-56 overflow-y-auto">
-            <table className="w-full text-[11px] text-left">
-              <thead className="bg-slate-900/80 text-slate-400 border-b border-slate-800 text-[10px] sticky top-0">
-                <tr>
-                  <th className="py-2 px-3">Na Mesa</th>
-                  <th className="py-2 px-3">Paciente / Caso</th>
-                  <th className="py-2 px-3">Tipo</th>
-                  <th className="py-2 px-3 text-center">Lavado</th>
-                  <th className="py-2 px-3 text-center">Cura UV</th>
-                  <th className="py-2 px-3 text-center">CQ Visual</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {activePlate?.placed.map((p) => {
-                  const m = models.find((mod) => mod.id === p.id);
-                  const b = getWorkTypeBadgeInfo(m?.workType);
-                  const tag = displayLabelById.get(p.id) || m?.patient || "MODELO";
-                  return (
-                    <tr key={p.id} className="hover:bg-slate-900/40">
-                      <td className="py-2 px-3 font-bold text-cyan-400 whitespace-nowrap">{tag}</td>
-                      <td className="py-2 px-3">
-                        <span className="font-bold text-white block">
-                          {m?.patient || "PACIENTE"}{m?.orderCode ? ` · OS ${m.orderCode}` : ""}
-                        </span>
-                        <span className="text-[10px] text-slate-500">{m?.name}</span>
-                      </td>
-                      <td className="py-2 px-3">
-                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-semibold border ${b.badgeClass}`}>
-                          {b.label}
-                        </span>
-                      </td>
-                      <td className="py-2 px-3 text-center text-slate-500 font-mono">[  ]</td>
-                      <td className="py-2 px-3 text-center text-slate-500 font-mono">[  ]</td>
-                      <td className="py-2 px-3 text-center text-slate-500 font-mono">[  ]</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="flex items-center justify-between pt-2">
-            <span className="text-[10px] text-slate-500">
-              Assinatura do Técnico: ___________________________
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setWorksheetOpen(false)}
-                className="rounded-full text-xs"
-              >
-                Fechar
-              </Button>
-              <Button
-                size="sm"
-                onClick={() => window.print()}
-                className="bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-full text-xs gap-1.5"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                Imprimir Ficha
-              </Button>
-            </div>
-          </div>
-        </div>
-      </Dialog>
+        printerName={printer?.name || `${effW}×${effD} mm`}
+        plateW={effW}
+        plateD={effD}
+        margin={margin}
+        plateIndex={activePlateIdx}
+        totalPlates={multiResult?.plates.length || 1}
+        utilizationPct={Math.round((activePlate?.utilization || 0) * 100)}
+        durationLabel={maxZ > 0 ? printEstimate.formattedDuration : undefined}
+        completionLabel={maxZ > 0 ? printEstimate.formattedCompletion : undefined}
+        totalLayers={maxZ > 0 ? printEstimate.totalLayers : undefined}
+        maxZMm={maxZ > 0 ? maxZ : undefined}
+        placed={activePlate?.placed || []}
+        modelsMeta={models.map((m) => ({
+          id: m.id,
+          fileName: m.name,
+          patient: m.patient,
+          clinic: m.clinic,
+          orderCode: m.orderCode,
+          teeth: m.teeth,
+          arch: m.arch,
+          workType: m.workType,
+        }))}
+        displayLabelById={displayLabelById}
+      />
     </AppShell>
   );
 }
