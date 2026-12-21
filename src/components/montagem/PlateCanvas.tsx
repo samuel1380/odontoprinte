@@ -206,10 +206,12 @@ export function PlateCanvas({
         onMovePiece(selectedId, Math.round((target.x + stepMm) * 10) / 10, target.y);
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        onMovePiece(selectedId, target.x, Math.round((target.y - stepMm) * 10) / 10);
+        const dy = viewMode === "3d" ? stepMm : -stepMm;
+        onMovePiece(selectedId, target.x, Math.round((target.y + dy) * 10) / 10);
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
-        onMovePiece(selectedId, target.x, Math.round((target.y + stepMm) * 10) / 10);
+        const dy = viewMode === "3d" ? -stepMm : stepMm;
+        onMovePiece(selectedId, target.x, Math.round((target.y + dy) * 10) / 10);
       } else if (e.key === "q" || e.key === "Q" || e.key === "[") {
         e.preventDefault();
         onRotatePiece(selectedId, -rotStep);
@@ -224,7 +226,7 @@ export function PlateCanvas({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedId, placed, onMovePiece, onRotatePiece, onToggleLock, onRemovePiece, onSelect]);
+  }, [selectedId, placed, viewMode, onMovePiece, onRotatePiece, onToggleLock, onRemovePiece, onSelect]);
 
   // Constrói/recupera o sprite pré-renderizado de uma peça (zero loop de pixel durante arraste!)
   const getOrBuildSprite = useCallback(
@@ -930,6 +932,7 @@ export function PlateCanvas({
         <PlateWebGLView
           plateW={plateW}
           plateD={plateD}
+          gap={gap}
           margin={margin}
           placed={placed}
           trianglesById={trianglesById}
@@ -939,6 +942,9 @@ export function PlateCanvas({
           collisions={collisions}
           maxModelZ={maxModelZ}
           onSelect={onSelect}
+          onMovePiece={onMovePiece}
+          onRotatePiece={onRotatePiece}
+          onSetPieceAngle={onSetPieceAngle}
         />
       ) : (
         <>

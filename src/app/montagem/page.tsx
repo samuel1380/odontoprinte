@@ -1644,7 +1644,7 @@ export default function MontagemPage() {
                 <span className="text-[10px] text-slate-500 hidden sm:inline">
                   {viewMode === "2d"
                     ? "Clique numa peça para arrastar, girar ou travar posição"
-                    : "Visualização anatômica 3D 1:1 exatamente como será gravada no STL"}
+                    : "Arraste e gire os modelos direto em 3D · visualização 1:1 com o STL"}
                 </span>
               </div>
 
