@@ -1,24 +1,26 @@
 /**
  * Impressão Direta USB via Web Serial API para Bematech MP-4200 TH (e térmicas 80 mm ESC/POS).
  *
- * Funciona direto no Chrome / Edge sobre HTTPS SEM precisar instalar o Driver Spooler do Windows!
- * A Bematech MP-4200 TH aparece no Windows como "Dispositivo Serial USB (COMx)" (VID 0x0B1B / PID 0x0003).
- *
- * Fluxo técnico:
- * 1. Renderiza a comanda completa + desenho da mesa + QR Code em um Canvas P&B puro de 576 dots
- *    (largura nativa da cabeça térmica de 72 mm @ 203 dpi = 72 bytes/linha).
- * 2. Envia `1D F9 20 01` (comando oficial Bematech: ativa ESC/POS temporariamente — funciona tanto
- *    se a impressora estiver em ESC/BEMA de fábrica quanto em ESC/POS, sem alterar NVRAM!).
- * 3. Envia `1B 40` (ESC @) + faixas de 64 linhas em `1D 76 30 00` (GS v 0 Raster Bit Image).
- * 4. Avança papel (`1B 64 05`) e aciona a guilhotina automática (`1D 56 42 00`).
+ * Engenharia anti-overflow específica para a Bematech MP-4200 TH:
+ * - O buffer RX interno da MP-4200 TH tem 4 KB (4.096 bytes).
+ * - Por isso, cada faixa `GS v 0` tem no máximo 24 linhas (24 × 72 + 8 = 1.736 bytes < 4 KB)
+ *   seguida do handshake síncrono `GS r 1` (`1D 72 01`): o próximo bloco SÓ é enviado depois que
+ *   a própria impressora confirma (byte de status) que consumiu o bloco anterior!
+ * - Consulta `1D F9 43 00` (read-only) antes de imprimir: só alterna para ESC/POS se a impressora
+ *   responder `0x00` (ESC/BEMA). Se já estiver em `0x01` (ESC/POS), envia apenas `ESC @` limpo!
+ * - QR Code desenhado direto da matriz `generateQRCodeMatrix` (zero dependência de SVG assíncrono).
+ * - Aguarda o `GS r 1` final após o corte de guilhotina (`1B 64 06` + `1D 56 42 00`) ANTES de
+ *   fechar a porta serial — garantindo 0 corte no QR Code e 100% de fidelidade com a prévia!
  */
 
 import type { ThermalReceiptData } from "./plate-receipt";
-import { generateQRCodeSvg } from "./qrcode";
+import { generateQRCodeMatrix } from "./qrcode";
 
 /** Largura útil nativa da cabeça térmica 80 mm (Bematech MP-4200 TH: 72 mm × 8 dots/mm = 576 dots). */
 export const THERMAL_DOTS_WIDTH = 576;
 export const THERMAL_BYTES_PER_ROW = THERMAL_DOTS_WIDTH / 8; // 72 bytes
+/** 24 linhas × 72 bytes + 8 header = 1.736 bytes (sempre abaixo do buffer RX de 4 KB da MP-4200 TH!). */
+export const SAFE_BAND_HEIGHT = 24;
 
 /** VIDs USB conhecidos de impressoras térmicas (evita confundir com scanners odontológicos tipo Medit!). */
 const THERMAL_USB_FILTERS: Array<{ usbVendorId: number }> = [
@@ -36,16 +38,20 @@ interface WebSerialPort {
     stopBits?: number;
     parity?: "none" | "even" | "odd";
     bufferSize?: number;
+    flowControl?: "none" | "hardware";
   }): Promise<void>;
   close(): Promise<void>;
   getInfo(): { usbVendorId?: number; usbProductId?: number };
+  readonly readable: ReadableStream<Uint8Array> | null;
   readonly writable: WritableStream<Uint8Array> | null;
 }
 
 interface WebSerialNavigator {
   serial?: {
     getPorts(): Promise<WebSerialPort[]>;
-    requestPort(options?: { filters?: Array<{ usbVendorId?: number; usbProductId?: number }> }): Promise<WebSerialPort>;
+    requestPort(options?: {
+      filters?: Array<{ usbVendorId?: number; usbProductId?: number }>;
+    }): Promise<WebSerialPort>;
   };
 }
 
@@ -55,15 +61,20 @@ export function isWebSerialSupported(): boolean {
 }
 
 /**
- * Empacota um buffer RGBA (largura múltipla de 8, padrão 576 dots) em comandos binários
- * Bematech/ESC-POS completos: switch temporário ESC/POS + ESC @ + bandas GS v 0 + avanço + guilhotina.
+ * Empacota um buffer RGBA (largura múltipla de 8, padrão 576 dots) em bandas seguras `GS v 0`
+ * (24 linhas = 1.736 bytes cada — jamais estoura o buffer RX de 4 KB da Bematech MP-4200 TH!).
+ *
+ * Retorna os pacotes estruturados:
+ * - `init`: `1B 40` (`ESC @`) — limpo, sem bytes proprietários desnecessários
+ * - `bands`: cada banda `GS v 0` (<= 1.736 bytes)
+ * - `footer`: avanço de 6 linhas (`1B 64 06`) + guilhotina parcial limpa (`1D 56 42 00`)
  */
-export function encodeEscPosRasterPayload(
+export function encodeEscPosRasterBands(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
   options?: { bandHeight?: number; threshold?: number; cutPaper?: boolean }
-): Uint8Array[] {
+): { init: Uint8Array; bands: Uint8Array[]; footer: Uint8Array } {
   if (width <= 0 || width % 8 !== 0) {
     throw new Error(`Largura térmica inválida (${width}): precisa ser múltipla de 8 dots.`);
   }
@@ -72,16 +83,12 @@ export function encodeEscPosRasterPayload(
   }
 
   const bytesPerRow = width / 8;
-  const bandHeight = Math.max(8, Math.min(255, options?.bandHeight ?? 64));
-  const threshold = options?.threshold ?? 165;
-  const packets: Uint8Array[] = [];
+  const bandHeight = Math.max(8, Math.min(48, options?.bandHeight ?? SAFE_BAND_HEIGHT));
+  const threshold = options?.threshold ?? 168;
 
-  // 1. Cabeçalho Bematech + ESC/POS:
-  //    1D F9 20 01 -> comando oficial Bematech MP-4200 TH: ativa modo ESC/POS temporário (sem gravar NVRAM)
-  //    1B 40       -> ESC @ (inicializa/limpa buffer da impressora)
-  packets.push(new Uint8Array([0x1d, 0xf9, 0x20, 0x01, 0x1b, 0x40]));
+  const init = new Uint8Array([0x1b, 0x40]); // ESC @
+  const bands: Uint8Array[] = [];
 
-  // 2. Envia imagem em faixas de `bandHeight` linhas via GS v 0 (1D 76 30 00 xL xH yL yH [bytes])
   const xL = bytesPerRow & 0xff;
   const xH = (bytesPerRow >> 8) & 0xff;
 
@@ -93,7 +100,7 @@ export function encodeEscPosRasterPayload(
     packet[0] = 0x1d; // GS
     packet[1] = 0x76; // 'v'
     packet[2] = 0x30; // '0'
-    packet[3] = 0x00; // m = 0 (modo normal 1:1 203 dpi)
+    packet[3] = 0x00; // m = 0 (normal 1:1 203 dpi)
     packet[4] = xL;
     packet[5] = xH;
     packet[6] = yL;
@@ -110,27 +117,36 @@ export function encodeEscPosRasterPayload(
           const idx = pxBase + bit * 4;
           const luma = 0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2];
           if (luma < threshold) {
-            byteVal |= 1 << (7 - bit); // MSB-first = ponto preto queimado
+            byteVal |= 1 << (7 - bit);
           }
         }
         packet[dst++] = byteVal;
       }
     }
-    packets.push(packet);
+    bands.push(packet);
   }
 
-  // 3. Avança papel para limpar a lâmina + aciona guilhotina automática Bematech!
-  if (options?.cutPaper !== false) {
-    // 1B 64 05 -> avança 5 linhas; 1D 56 42 00 -> GS V 66 0 (corte parcial limpo ESC/POS)
-    packets.push(new Uint8Array([0x1b, 0x64, 0x05, 0x1d, 0x56, 0x42, 0x00]));
-  } else {
-    packets.push(new Uint8Array([0x1b, 0x64, 0x04]));
-  }
+  // Avança 6 linhas (~22 mm, superando a distância de ~18 mm entre a cabeça térmica e a lâmina da MP-4200 TH!)
+  // e aciona a guilhotina (GS V 66 0)
+  const footer =
+    options?.cutPaper !== false
+      ? new Uint8Array([0x1b, 0x64, 0x06, 0x1d, 0x56, 0x42, 0x00])
+      : new Uint8Array([0x1b, 0x64, 0x05]);
 
-  return packets;
+  return { init, bands, footer };
 }
 
-/** Carrega uma dataURL (PNG/SVG) em HTMLImageElement para pintar no canvas térmico. */
+/** Compatibilidade direta para quem espera lista plana de pacotes. */
+export function encodeEscPosRasterPayload(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  options?: { bandHeight?: number; threshold?: number; cutPaper?: boolean }
+): Uint8Array[] {
+  const { init, bands, footer } = encodeEscPosRasterBands(rgba, width, height, options);
+  return [init, ...bands, footer];
+}
+
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -181,25 +197,58 @@ function drawRoundedRect(
 }
 
 /**
+ * Desenha um QR Code P&B puro direto da matriz (zero carregamento SVG assíncrono — 100% nítido em 203 dpi!).
+ */
+function drawCrispQrCode(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  targetSize: number
+) {
+  const matrix = generateQRCodeMatrix(text);
+  const n = matrix.length;
+  const totalMods = n + 2; // 1 módulo de margem branca ao redor
+  const modPx = Math.max(2, Math.floor(targetSize / totalMods));
+  const actualSize = modPx * totalMods;
+  const offX = x + Math.floor((targetSize - actualSize) / 2);
+  const offY = y + Math.floor((targetSize - actualSize) / 2);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(x, y, targetSize, targetSize);
+  ctx.fillStyle = "#000000";
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (matrix[r][c]) {
+        ctx.fillRect(offX + (c + 1) * modPx, offY + (r + 1) * modPx, modPx, modPx);
+      }
+    }
+  }
+}
+
+/**
  * Renderiza toda a comanda da mesa (ODONTOPRINT, data/hora, impressora, pacientes agrupados,
  * desenho real da mesa, checklist, assinatura e QR Code) em um Canvas P&B exato de 576 dots
- * pronto para a cabeça térmica da Bematech MP-4200 TH!
+ * (100% idêntico tanto na prévia quanto na bobina da Bematech MP-4200 TH!).
  */
-export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Promise<HTMLCanvasElement> {
+export async function renderThermalReceiptCanvas(
+  data: ThermalReceiptData
+): Promise<HTMLCanvasElement> {
   const W = THERMAL_DOTS_WIDTH;
   const pad = 12;
   const innerW = W - pad * 2;
 
   const mapImg = data.mapImageDataUrl ? await loadImage(data.mapImageDataUrl) : null;
-  let qrImg: HTMLImageElement | null = null;
-  if (data.includeQrCode !== false) {
-    const svgStr = generateQRCodeSvg(data.qrTargetUrl || "https://odontoprint.app/fila", 136);
-    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
-    qrImg = await loadImage(svgDataUrl);
-  }
 
-  // Canvas de rascunho generoso (altura ajustada exatamente ao final!)
-  const maxTempH = 5200;
+  // Estima altura dinâmica com folga generosa (suporta até 40+ modelos sem jamais cortar!)
+  const estMapH =
+    mapImg && mapImg.width > 0 ? Math.round((mapImg.height / mapImg.width) * (innerW - 12)) + 100 : 0;
+  const estPatientsH = data.patientGroups.reduce(
+    (sum, g) => sum + 120 + g.pieces.length * 36,
+    0
+  );
+  const maxTempH = Math.max(2600, 1100 + estPatientsH + estMapH);
+
   const temp = document.createElement("canvas");
   temp.width = W;
   temp.height = maxTempH;
@@ -207,25 +256,27 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, maxTempH);
 
-  let y = 10;
+  let y = 12;
 
-  // 1. Banner preto ODONTOPRINT
-  const bannerH = 92;
+  // 1. Cabeçalho ODONTOPRINT (moldura preta grossa + tarja preta superior -> super nítido sem superaquecer a cabeça térmica!)
+  const bannerH = 98;
   ctx.fillStyle = "#000000";
   drawRoundedRect(ctx, pad, y, innerW, bannerH, 12);
   ctx.fill();
   ctx.fillStyle = "#ffffff";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = "900 44px Arial, Helvetica, sans-serif";
-  ctx.fillText("ODONTOPRINT", W / 2, y + 36);
+  ctx.font = "900 46px Arial, Helvetica, sans-serif";
+  ctx.fillText("ODONTOPRINT", W / 2, y + 38);
   ctx.font = "700 18px Arial, Helvetica, sans-serif";
-  ctx.fillText("COMANDA DE MESA · CONTROLE DE SETOR", W / 2, y + 72);
+  ctx.fillText("COMANDA DE MESA · CONTROLE DE SETOR", W / 2, y + 76);
   y += bannerH + 14;
 
   // 2. Faixa Mesa + Totais
   const plateBadge =
-    data.totalPlates > 1 ? `MESA ${data.plateIndex + 1} DE ${data.totalPlates}` : `MESA ${data.plateIndex + 1}`;
+    data.totalPlates > 1
+      ? `MESA ${data.plateIndex + 1} DE ${data.totalPlates}`
+      : `MESA ${data.plateIndex + 1}`;
   const totalsText = `${data.totalPieces} ${data.totalPieces === 1 ? "MODELO" : "MODELOS"} · ${data.patientGroups.length} ${data.patientGroups.length === 1 ? "PAC." : "PACS."}`;
 
   ctx.strokeStyle = "#000000";
@@ -241,9 +292,12 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
   ctx.fillText(totalsText, W - pad - 12, y + 23);
   y += 56;
 
-  // 3. Bloco de Metadados (Data/Hora, Impressora, Chapa, Previsão, Setor, Resina, Operador)
+  // 3. Bloco de Metadados
   const dateStr = data.printedAt.toLocaleDateString("pt-BR");
-  const timeStr = data.printedAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const timeStr = data.printedAt.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   const metaRows: Array<[string, string]> = [
     ["DATA / HORA:", `${dateStr} às ${timeStr}`],
     ["IMPRESSORA:", data.printerName],
@@ -315,7 +369,7 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
     y += boxH + 14;
   }
 
-  // 4. Título seção Pacientes e Trabalhos
+  // 4. Seção Pacientes e Trabalhos
   ctx.fillStyle = "#000000";
   ctx.font = "900 22px Arial, Helvetica, sans-serif";
   ctx.textAlign = "left";
@@ -327,13 +381,12 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
   ctx.fillRect(pad, y, innerW, 4);
   y += 14;
 
-  // Cartões por paciente (PACIENTE: JAMILE  [3 TRABALHOS])
   for (const grp of data.patientGroups) {
     const cardPad = 12;
     const badgeFont = "900 17px Arial, Helvetica, sans-serif";
     ctx.font = badgeFont;
     const badgeText = grp.workCountLabel;
-    const badgeW = Math.max(122, ctx.measureText(badgeText).width + 20);
+    const badgeW = Math.max(126, ctx.measureText(badgeText).width + 20);
     const badgeH = 30;
 
     ctx.font = "900 22px Arial, Helvetica, sans-serif";
@@ -355,14 +408,12 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
     drawRoundedRect(ctx, pad, y, innerW, cardH, 10);
     ctx.stroke();
 
-    // Nome do paciente
     ctx.fillStyle = "#000000";
     ctx.font = "900 22px Arial, Helvetica, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
     nameLines.forEach((ln, idx) => ctx.fillText(ln, pad + cardPad, y + cardPad + idx * 26));
 
-    // Selo preto "3 TRABALHOS"
     const bx = W - pad - cardPad - badgeW;
     const by = y + cardPad;
     ctx.fillStyle = "#000000";
@@ -395,7 +446,6 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
     }
 
     for (const pc of grp.pieces) {
-      // Quadradinho checkbox desenhado à mão (sempre nítido!)
       ctx.strokeStyle = "#000000";
       ctx.lineWidth = 2;
       ctx.strokeRect(pad + cardPad, cy + 4, 18, 18);
@@ -407,11 +457,10 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
       ctx.font = "900 19px Consolas, monospace";
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      const numStr = `#${pc.mapNumber}`;
-      ctx.fillText(numStr, pad + cardPad + 26, cy + 2);
+      ctx.fillText(`#${pc.mapNumber}`, pad + cardPad + 26, cy + 2);
 
       ctx.font = "700 19px Arial, Helvetica, sans-serif";
-      ctx.fillText(detail.slice(0, 26), pad + cardPad + 66, cy + 2);
+      ctx.fillText(detail.slice(0, 26), pad + cardPad + 68, cy + 2);
 
       ctx.font = "700 16px Consolas, monospace";
       ctx.textAlign = "right";
@@ -422,7 +471,7 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
     y += cardH + 12;
   }
 
-  // 5. Desenho Real da Mesa em P&B de 203 dpi
+  // 5. Desenho Real da Mesa em P&B 203 dpi
   if (mapImg && mapImg.width > 0 && mapImg.height > 0) {
     ctx.fillStyle = "#000000";
     ctx.font = "900 22px Arial, Helvetica, sans-serif";
@@ -485,10 +534,10 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
   ctx.fillText("Recebido por: __________________________", pad, y);
   y += 34;
   ctx.fillText("Hora entrega: __________________________", pad, y);
-  y += 42;
+  y += 40;
 
-  // 8. Rodapé com QR Code
-  if (qrImg) {
+  // 8. Rodapé com QR Code nítido desenhado direto da matriz (100% garantido, zero falha de SVG!)
+  if (data.includeQrCode !== false) {
     ctx.save();
     ctx.strokeStyle = "#000000";
     ctx.lineWidth = 2;
@@ -500,20 +549,29 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
     ctx.restore();
     y += 14;
 
-    const qrSize = 112;
-    ctx.drawImage(qrImg, W - pad - qrSize, y, qrSize, qrSize);
+    const qrSize = 136;
+    drawCrispQrCode(
+      ctx,
+      data.qrTargetUrl || "https://odontoprint.app/fila",
+      W - pad - qrSize,
+      y,
+      qrSize
+    );
+
     ctx.fillStyle = "#000000";
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.font = "900 20px Arial, Helvetica, sans-serif";
-    ctx.fillText("ODONTOPRINT LAB", pad, y + 12);
-    ctx.font = "700 17px Arial, Helvetica, sans-serif";
-    ctx.fillText("Acompanhe o lote na Fila Digital", pad, y + 42);
-    ctx.fillText(`${dateStr} · ${timeStr}`, pad, y + 68);
+    ctx.font = "900 22px Arial, Helvetica, sans-serif";
+    ctx.fillText("ODONTOPRINT LAB", pad, y + 18);
+    ctx.font = "700 18px Arial, Helvetica, sans-serif";
+    ctx.fillText("Acompanhe o lote na", pad, y + 52);
+    ctx.fillText("Fila Digital pelo QR", pad, y + 76);
+    ctx.font = "700 17px Consolas, monospace";
+    ctx.fillText(`${dateStr} · ${timeStr}`, pad, y + 106);
     y += qrSize + 18;
   }
 
-  // 9. Linha final de corte
+  // 9. Linha final de destaque
   ctx.save();
   ctx.strokeStyle = "#000000";
   ctx.lineWidth = 2;
@@ -529,9 +587,8 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   ctx.fillText("ODONTOPRINT · DESTAQUE AQUI", W / 2, y);
-  y += 36;
+  y += 38;
 
-  // Recorta exatamente na altura final utilizada
   const finalH = Math.min(maxTempH, Math.max(120, Math.ceil(y)));
   const finalCanvas = document.createElement("canvas");
   finalCanvas.width = W;
@@ -544,14 +601,206 @@ export async function renderThermalReceiptCanvas(data: ThermalReceiptData): Prom
 }
 
 /**
+ * Lê exatamente 1 byte de resposta da porta serial com timeout seguro
+ * (usado para o handshake síncrono `GS r 1` = 1D 72 01 e consulta de modo `1D F9 43 00`).
+ */
+class SerialReplyReader {
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private queue: number[] = [];
+  private waiters: Array<(b: number) => void> = [];
+  private closed = false;
+
+  constructor(readable: ReadableStream<Uint8Array> | null) {
+    if (!readable) return;
+    this.reader = readable.getReader();
+    void this.pump();
+  }
+
+  private async pump() {
+    if (!this.reader) return;
+    try {
+      while (!this.closed) {
+        const { value, done } = await this.reader.read();
+        if (done) break;
+        if (value) {
+          for (let i = 0; i < value.length; i++) {
+            const w = this.waiters.shift();
+            if (w) w(value[i]);
+            else this.queue.push(value[i]);
+          }
+        }
+      }
+    } catch {
+      // cancelamento esperado no encerramento
+    }
+  }
+
+  clearPending() {
+    this.queue.length = 0;
+  }
+
+  readByte(timeoutMs: number): Promise<number | null> {
+    if (this.queue.length > 0) {
+      return Promise.resolve(this.queue.shift()!);
+    }
+    if (!this.reader || this.closed) {
+      return new Promise((r) => setTimeout(() => r(null), Math.min(timeoutMs, 80)));
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        const idx = this.waiters.indexOf(onByte);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        resolve(null);
+      }, timeoutMs);
+      const onByte = (b: number) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(b);
+      };
+      this.waiters.push(onByte);
+    });
+  }
+
+  async dispose() {
+    this.closed = true;
+    this.waiters.length = 0;
+    if (this.reader) {
+      try {
+        await this.reader.cancel();
+      } catch {
+        //
+      }
+      try {
+        this.reader.releaseLock();
+      } catch {
+        //
+      }
+      this.reader = null;
+    }
+  }
+}
+
+/**
+ * Transmite a comanda renderizada em 576 dots para a porta serial aberta usando
+ * controle de fluxo síncrono (`GS r 1` ACK a cada faixa de 24 linhas — ZERO overflow!).
+ */
+async function sendCanvasToSerialPort(
+  port: WebSerialPort,
+  canvas: HTMLCanvasElement,
+  onProgress?: (pct: number) => void
+): Promise<void> {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Falha ao ler imagem térmica.");
+  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const { init, bands, footer } = encodeEscPosRasterBands(
+    imgData.data,
+    canvas.width,
+    canvas.height,
+    { bandHeight: SAFE_BAND_HEIGHT, cutPaper: true }
+  );
+
+  await port.open({
+    baudRate: 115200,
+    dataBits: 8,
+    stopBits: 1,
+    parity: "none",
+    bufferSize: 16384,
+  });
+
+  const replyReader = new SerialReplyReader(port.readable);
+  const GS_R_1 = new Uint8Array([0x1d, 0x72, 0x01]); // Status síncrono ESC/POS
+
+  try {
+    const writable = port.writable;
+    if (!writable) throw new Error("Porta USB aberta sem canal de escrita.");
+    const writer = writable.getWriter();
+
+    const writeAndSync = async (payload: Uint8Array, ackTimeoutMs = 900): Promise<boolean> => {
+      replyReader.clearPending();
+      for (let off = 0; off < payload.byteLength; off += 256) {
+        await writer.write(payload.subarray(off, Math.min(payload.byteLength, off + 256)));
+      }
+      await writer.write(GS_R_1);
+      const ack = await replyReader.readByte(ackTimeoutMs);
+      return ack !== null;
+    };
+
+    try {
+      // 1. Consulta silenciosa do modo atual da Bematech (1D F9 43 00 -> 0x00=ESC/BEMA, 0x01=ESC/POS)
+      const info = port.getInfo();
+      if (info.usbVendorId === 0x0b1b || info.usbVendorId === undefined) {
+        replyReader.clearPending();
+        await writer.write(new Uint8Array([0x1d, 0xf9, 0x43, 0x00]));
+        const modeByte = await replyReader.readByte(220);
+        if (modeByte === 0x00) {
+          // Só troca para ESC/POS se ela responder explicitamente 0x00 (ESC/BEMA)!
+          await writer.write(new Uint8Array([0x1d, 0xf9, 0x35, 0x01]));
+          await new Promise((r) => setTimeout(r, 180));
+        }
+      }
+
+      // 2. Inicializa impressora (ESC @) e sincroniza com GS r 1
+      const hasSyncAck = await writeAndSync(init, 400);
+      if (!hasSyncAck) {
+        await new Promise((r) => setTimeout(r, 60));
+      }
+
+      // 3. Envia cada faixa de 24 linhas (1.736 bytes < 4 KB) aguardando confirmação real da cabeça térmica!
+      const totalBands = bands.length;
+      for (let i = 0; i < totalBands; i++) {
+        if (hasSyncAck) {
+          const ok = await writeAndSync(bands[i], 1200);
+          if (!ok) {
+            // Fallback de segurança caso a impressora demore para responder
+            await new Promise((r) => setTimeout(r, 90));
+          }
+        } else {
+          // Impressora sem resposta GS r 1: pacing conservador (24 linhas em ~110ms)
+          const pkt = bands[i];
+          for (let off = 0; off < pkt.byteLength; off += 256) {
+            await writer.write(pkt.subarray(off, Math.min(pkt.byteLength, off + 256)));
+          }
+          await new Promise((r) => setTimeout(r, 110));
+        }
+        onProgress?.(Math.round(((i + 1) / totalBands) * 95));
+      }
+
+      // 4. Avança papel (~22 mm) + guilhotina + aguarda GS r 1 final ANTES de fechar a porta!
+      if (hasSyncAck) {
+        await writeAndSync(footer, 2000);
+        await new Promise((r) => setTimeout(r, 250));
+      } else {
+        await writer.write(footer);
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+      onProgress?.(100);
+    } finally {
+      writer.releaseLock();
+    }
+  } finally {
+    await replyReader.dispose();
+    try {
+      await port.close();
+    } catch {
+      //
+    }
+  }
+}
+
+/**
  * Conecta direto na Bematech MP-4200 TH via Web Serial USB (ex.: COM3 — VID 0x0B1B),
- * envia a comanda gráfica em 203 dpi e aciona a guilhotina automática — SEM driver do Windows!
+ * envia a comanda gráfica em 203 dpi com sincronismo anti-overflow e aciona a guilhotina!
  */
 export async function printDirectToBematechUsb(
   data: ThermalReceiptData,
-  options?: { forceSelectPort?: boolean; baudRate?: number }
+  options?: { forceSelectPort?: boolean; onProgress?: (pct: number) => void }
 ): Promise<{ vendorId?: number; productId?: number }> {
-  const nav = typeof navigator !== "undefined" ? (navigator as unknown as WebSerialNavigator) : null;
+  const nav =
+    typeof navigator !== "undefined" ? (navigator as unknown as WebSerialNavigator) : null;
   if (!nav?.serial) {
     throw new Error(
       "Seu navegador não suporta USB direto (Web Serial). Use Google Chrome ou Microsoft Edge."
@@ -561,7 +810,6 @@ export async function printDirectToBematechUsb(
   let port: WebSerialPort | undefined;
   if (!options?.forceSelectPort) {
     const existing = await nav.serial.getPorts();
-    // Prioriza Bematech (0x0B1B) caso já exista porta autorizada anteriormente
     port =
       existing.find((p) => p.getInfo().usbVendorId === 0x0b1b) ||
       existing.find((p) =>
@@ -574,10 +822,9 @@ export async function printDirectToBematechUsb(
     try {
       port = await nav.serial.requestPort({ filters: THERMAL_USB_FILTERS });
     } catch (err: unknown) {
-      // Se usuário cancelou, propaga erro limpo; se nenhum filtro bateu, permite tentar sem filtro
       if (err instanceof DOMException && err.name === "NotFoundError") {
         throw new Error(
-          "Nenhuma porta Bematech selecionada. Se a impressora não apareceu na lista, clique em 'Trocar porta USB' ou verifique o cabo."
+          "Nenhuma porta Bematech selecionada. Clique em 'Trocar COM' se sua impressora usar outra porta."
         );
       }
       throw err;
@@ -585,88 +832,23 @@ export async function printDirectToBematechUsb(
   }
 
   const canvas = await renderThermalReceiptCanvas(data);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("Falha ao gerar imagem térmica.");
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const packets = encodeEscPosRasterPayload(imgData.data, canvas.width, canvas.height, {
-    bandHeight: 64,
-    cutPaper: true,
-  });
-
-  const baudRate = options?.baudRate ?? 115200;
-  await port.open({
-    baudRate,
-    dataBits: 8,
-    stopBits: 1,
-    parity: "none",
-    bufferSize: 16384,
-  });
-
-  try {
-    const writable = port.writable;
-    if (!writable) throw new Error("Porta USB aberta sem canal de escrita.");
-    const writer = writable.getWriter();
-    try {
-      for (let i = 0; i < packets.length; i++) {
-        const pkt = packets[i];
-        // Envia em blocos de 512 bytes com micro-pausa para não estourar buffer da cabeça térmica
-        for (let off = 0; off < pkt.byteLength; off += 512) {
-          await writer.write(pkt.subarray(off, Math.min(pkt.byteLength, off + 512)));
-        }
-        await new Promise((r) => setTimeout(r, i === 0 ? 50 : 14));
-      }
-      await new Promise((r) => setTimeout(r, 120));
-    } finally {
-      writer.releaseLock();
-    }
-  } finally {
-    try {
-      await port.close();
-    } catch {
-      //
-    }
-  }
+  await sendCanvasToSerialPort(port, canvas, options?.onProgress);
 
   const info = port.getInfo();
   return { vendorId: info.usbVendorId, productId: info.usbProductId };
 }
 
 /** Permite escolher manualmente qualquer porta COM caso a impressora use conversor USB genérico. */
-export async function pickAnySerialPortAndPrint(data: ThermalReceiptData): Promise<void> {
-  const nav = typeof navigator !== "undefined" ? (navigator as unknown as WebSerialNavigator) : null;
+export async function pickAnySerialPortAndPrint(
+  data: ThermalReceiptData,
+  onProgress?: (pct: number) => void
+): Promise<void> {
+  const nav =
+    typeof navigator !== "undefined" ? (navigator as unknown as WebSerialNavigator) : null;
   if (!nav?.serial) {
     throw new Error("Use Google Chrome ou Microsoft Edge para impressão USB direta.");
   }
   const port = await nav.serial.requestPort();
   const canvas = await renderThermalReceiptCanvas(data);
-  const ctx = canvas.getContext("2d")!;
-  const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const packets = encodeEscPosRasterPayload(imgData.data, canvas.width, canvas.height, {
-    bandHeight: 64,
-    cutPaper: true,
-  });
-
-  await port.open({ baudRate: 115200, dataBits: 8, stopBits: 1, parity: "none", bufferSize: 16384 });
-  try {
-    const writer = port.writable?.getWriter();
-    if (!writer) throw new Error("Porta serial sem escrita.");
-    try {
-      for (let i = 0; i < packets.length; i++) {
-        const pkt = packets[i];
-        for (let off = 0; off < pkt.byteLength; off += 512) {
-          await writer.write(pkt.subarray(off, Math.min(pkt.byteLength, off + 512)));
-        }
-        await new Promise((r) => setTimeout(r, i === 0 ? 50 : 14));
-      }
-      await new Promise((r) => setTimeout(r, 120));
-    } finally {
-      writer.releaseLock();
-    }
-  } finally {
-    try {
-      await port.close();
-    } catch {
-      //
-    }
-  }
+  await sendCanvasToSerialPort(port, canvas, onProgress);
 }

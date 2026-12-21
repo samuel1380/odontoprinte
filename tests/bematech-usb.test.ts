@@ -1,10 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { encodeEscPosRasterPayload, THERMAL_BYTES_PER_ROW, THERMAL_DOTS_WIDTH } from "@/lib/bematech-usb";
+import {
+  encodeEscPosRasterBands,
+  encodeEscPosRasterPayload,
+  SAFE_BAND_HEIGHT,
+  THERMAL_BYTES_PER_ROW,
+  THERMAL_DOTS_WIDTH,
+} from "@/lib/bematech-usb";
 
-describe("bematech-usb — Impressão direta ESC/POS para Bematech MP-4200 TH", () => {
-  it("empacota cabeçalho Bematech (1D F9 20 01 + ESC @), bandas GS v 0 de 64 linhas e guilhotina (1D 56 42 00)", () => {
+describe("bematech-usb — Impressão direta ESC/POS anti-overflow para Bematech MP-4200 TH", () => {
+  it("empacota ESC @ limpo, bandas GS v 0 menores que 4 KB (24 linhas = 1.736 bytes) e avanço + guilhotina", () => {
     const width = THERMAL_DOTS_WIDTH; // 576 dots = 72 bytes/linha
-    const height = 150; // 64 + 64 + 22 = 3 bandas
+    const height = 60; // 24 + 24 + 12 = 3 bandas
     const rgba = new Uint8ClampedArray(width * height * 4);
     rgba.fill(255); // papel todo branco
 
@@ -17,42 +23,45 @@ describe("bematech-usb — Impressão direta ESC/POS para Bematech MP-4200 TH", 
         rgba[i + 2] = 0;
       }
     }
-    // Pinta pixel 0 da linha 149 (última linha da 3ª banda) como preto (0x80)
-    const lastIdx = 149 * width * 4;
+    // Pinta pixel 0 da linha 59 (última linha da 3ª banda) como preto (0x80)
+    const lastIdx = 59 * width * 4;
     rgba[lastIdx] = 0;
     rgba[lastIdx + 1] = 0;
     rgba[lastIdx + 2] = 0;
 
-    const packets = encodeEscPosRasterPayload(rgba, width, height, {
-      bandHeight: 64,
+    const { init, bands, footer } = encodeEscPosRasterBands(rgba, width, height, {
+      bandHeight: SAFE_BAND_HEIGHT,
       cutPaper: true,
     });
 
-    // 1 cabeçalho + 3 bandas + 1 guilhotina = 5 pacotes
-    expect(packets).toHaveLength(5);
+    // Init limpo: apenas ESC @ (sem prefixo proprietário cego!)
+    expect(Array.from(init)).toEqual([0x1b, 0x40]);
 
-    // Cabeçalho Bematech switch temporário ESC/POS + ESC @
-    expect(Array.from(packets[0])).toEqual([0x1d, 0xf9, 0x20, 0x01, 0x1b, 0x40]);
+    // 3 bandas seguras (24 + 24 + 12), TODAS bem menores que o buffer RX de 4.096 bytes da MP-4200 TH!
+    expect(bands).toHaveLength(3);
+    for (const b of bands) {
+      expect(b.byteLength).toBeLessThan(2048);
+    }
 
-    // Banda 1: 64 linhas × 72 bytes
-    expect(Array.from(packets[1].subarray(0, 8))).toEqual([
-      0x1d, 0x76, 0x30, 0x00, THERMAL_BYTES_PER_ROW, 0x00, 64, 0x00,
+    // Banda 1: 24 linhas × 72 bytes
+    expect(Array.from(bands[0].subarray(0, 8))).toEqual([
+      0x1d, 0x76, 0x30, 0x00, THERMAL_BYTES_PER_ROW, 0x00, 24, 0x00,
     ]);
-    expect(packets[1].byteLength).toBe(8 + 64 * THERMAL_BYTES_PER_ROW);
-    expect(packets[1][8]).toBe(0xaa); // bits 10101010 MSB-first!
-    expect(packets[1][9]).toBe(0x00); // restante branco
+    expect(bands[0].byteLength).toBe(8 + 24 * THERMAL_BYTES_PER_ROW);
+    expect(bands[0][8]).toBe(0xaa);
+    expect(bands[0][9]).toBe(0x00);
 
-    // Banda 2: 64 linhas
-    expect(packets[2][6]).toBe(64);
-    expect(packets[2].byteLength).toBe(8 + 64 * THERMAL_BYTES_PER_ROW);
+    // Banda 2: 24 linhas
+    expect(bands[1][6]).toBe(24);
 
-    // Banda 3: 22 linhas restantes
-    expect(packets[3][6]).toBe(22);
-    expect(packets[3].byteLength).toBe(8 + 22 * THERMAL_BYTES_PER_ROW);
-    // Última linha da banda 3 (índice 21) -> byte 0 = 0x80
-    expect(packets[3][8 + 21 * THERMAL_BYTES_PER_ROW]).toBe(0x80);
+    // Banda 3: 12 linhas restantes; linha 11 (índice 59) tem bit 0x80
+    expect(bands[2][6]).toBe(12);
+    expect(bands[2][8 + 11 * THERMAL_BYTES_PER_ROW]).toBe(0x80);
 
-    // Rodapé: avança 5 linhas (1B 64 05) + guilhotina (1D 56 42 00)
-    expect(Array.from(packets[4])).toEqual([0x1b, 0x64, 0x05, 0x1d, 0x56, 0x42, 0x00]);
+    // Rodapé: avança 6 linhas (~22 mm > distância cabeça-guilhotina) + corte parcial (GS V 66 0)
+    expect(Array.from(footer)).toEqual([0x1b, 0x64, 0x06, 0x1d, 0x56, 0x42, 0x00]);
+
+    // Helper plano retorna [init, ...bands, footer]
+    expect(encodeEscPosRasterPayload(rgba, width, height)).toHaveLength(5);
   });
 });

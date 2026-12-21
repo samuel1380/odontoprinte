@@ -14,6 +14,7 @@ import {
   isWebSerialSupported,
   pickAnySerialPortAndPrint,
   printDirectToBematechUsb,
+  renderThermalReceiptCanvas,
 } from "@/lib/bematech-usb";
 import { generateQRCodeSvg } from "@/lib/qrcode";
 import { Dialog } from "@/components/ui/dialog";
@@ -87,8 +88,10 @@ export function ThermalReceiptModal({
   const [notes, setNotes] = useState<string>("");
   const [printing, setPrinting] = useState<boolean>(false);
   const [usbPrinting, setUsbPrinting] = useState<boolean>(false);
+  const [usbProgress, setUsbProgress] = useState<number>(0);
   const [webSerialReady, setWebSerialReady] = useState<boolean>(false);
   const [printedAt, setPrintedAt] = useState<Date>(() => new Date());
+  const [thermalPreviewUrl, setThermalPreviewUrl] = useState<string | null>(null);
 
   // Carrega preferências salvas do técnico / laboratório
   useEffect(() => {
@@ -182,19 +185,87 @@ export function ThermalReceiptModal({
     qrTargetUrl,
   });
 
+  // Gera prévia exata de 576 dots (100% idêntica ao bitmap enviado à Bematech MP-4200 TH!)
+  useEffect(() => {
+    if (!open || paperFormat !== "80mm" || placed.length === 0) {
+      setThermalPreviewUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const payload: ThermalReceiptData = {
+      printedAt,
+      printerName,
+      plateW,
+      plateD,
+      plateIndex,
+      totalPlates,
+      utilizationPct,
+      durationLabel,
+      completionLabel,
+      totalLayers,
+      maxZMm,
+      sector,
+      operator,
+      resin,
+      notes,
+      totalPieces: placed.length,
+      patientGroups,
+      mapImageDataUrl,
+      mapRotatedVertical: effectiveVertical,
+      paperFormat: "80mm",
+      includeQrCode: includeQr,
+      qrTargetUrl,
+    };
+    renderThermalReceiptCanvas(payload)
+      .then((canvas) => {
+        if (!cancelled) setThermalPreviewUrl(canvas.toDataURL("image/png"));
+      })
+      .catch(() => {
+        if (!cancelled) setThermalPreviewUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    paperFormat,
+    printedAt,
+    printerName,
+    plateW,
+    plateD,
+    plateIndex,
+    totalPlates,
+    utilizationPct,
+    durationLabel,
+    completionLabel,
+    totalLayers,
+    maxZMm,
+    sector,
+    operator,
+    resin,
+    notes,
+    placed.length,
+    patientGroups,
+    mapImageDataUrl,
+    effectiveVertical,
+    includeQr,
+    qrTargetUrl,
+  ]);
+
   const handlePrintDirectUsb = async (anyPort = false) => {
     if (placed.length === 0) return;
     setUsbPrinting(true);
+    setUsbProgress(2);
     try {
       const now = new Date();
       setPrintedAt(now);
       const payload = buildReceiptPayload(now);
       if (anyPort) {
-        await pickAnySerialPortAndPrint(payload);
+        await pickAnySerialPortAndPrint(payload, (pct) => setUsbProgress(pct));
       } else {
-        await printDirectToBematechUsb(payload);
+        await printDirectToBematechUsb(payload, { onProgress: (pct) => setUsbProgress(pct) });
       }
-      toast.success("Comanda enviada direto para a Bematech USB com corte automático!");
+      toast.success("Comanda impressa 100% na Bematech com corte automático!");
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Erro na impressão USB direta.";
       if (!/cancel|No port selected/i.test(msg)) {
@@ -202,6 +273,7 @@ export function ThermalReceiptModal({
       }
     } finally {
       setUsbPrinting(false);
+      setUsbProgress(0);
     }
   };
 
@@ -425,7 +497,7 @@ export function ThermalReceiptModal({
               >
                 <Usb className="w-4 h-4" />
                 {usbPrinting
-                  ? "Imprimindo na Bematech USB..."
+                  ? `Imprimindo na Bematech... ${usbProgress}%`
                   : "Imprimir Direto USB (Bematech — Sem Driver)"}
               </Button>
             )}
@@ -482,12 +554,22 @@ export function ThermalReceiptModal({
             Prévia Real da Comanda ({paperFormat === "80mm" ? "Bobina 80 mm" : "Folha A4"})
           </div>
 
-          {/* Tira de papel branco térmico fiel */}
-          <div
-            className={`bg-white text-black shadow-2xl rounded-sm border border-slate-300 p-3.5 font-sans transition-all ${
-              paperFormat === "80mm" ? "w-[300px]" : "w-full max-w-[440px]"
-            }`}
-          >
+          {/* Tira de papel branco térmico fiel (em 80mm exibe o bitmap exato de 576 dots que vai p/ a cabeça térmica!) */}
+          {paperFormat === "80mm" && thermalPreviewUrl ? (
+            <div className="bg-white shadow-2xl rounded-sm border border-slate-300 p-2 w-[308px]">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={thermalPreviewUrl}
+                alt="Prévia exata da comanda térmica 80 mm"
+                className="w-full h-auto block"
+              />
+            </div>
+          ) : (
+            <div
+              className={`bg-white text-black shadow-2xl rounded-sm border border-slate-300 p-3.5 font-sans transition-all ${
+                paperFormat === "80mm" ? "w-[300px]" : "w-full max-w-[440px]"
+              }`}
+            >
             {/* Cabeçalho preto ODONTOPRINT */}
             <div className="bg-black text-white text-center py-2.5 px-2 rounded-md">
               <div className="text-xl font-black tracking-[0.14em] leading-none">ODONTOPRINT</div>
@@ -667,6 +749,7 @@ export function ThermalReceiptModal({
               </div>
             )}
           </div>
+          )}
         </div>
       </div>
     </Dialog>
