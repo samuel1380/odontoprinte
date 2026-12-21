@@ -33,7 +33,11 @@ import {
 } from "@/lib/plate-nesting-engine";
 import { runNestingInWorker, type NestingRunHandle } from "@/lib/nesting-worker-client";
 import { savePendingMesh } from "@/lib/mesh-storage";
-import { parseFileName, getWorkTypeBadgeInfo } from "@/lib/parse-filename";
+import {
+  parseFileName,
+  getWorkTypeBadgeInfo,
+  buildPlateDisplayLabels,
+} from "@/lib/parse-filename";
 import { estimatePrintTime } from "@/lib/print-time";
 import { generateQRCodeSvg } from "@/lib/qrcode";
 import { Button } from "@/components/ui/button";
@@ -73,6 +77,10 @@ interface UploadModel {
   file: File;
   name: string;
   patient: string;
+  clinic?: string | null;
+  orderCode?: string | null;
+  teeth?: string | null;
+  arch?: "SUP" | "INF" | null;
   workType?: string | null;
   version?: string | null;
   size: ModelSize | null;
@@ -119,6 +127,7 @@ export default function MontagemPage() {
   const [packStage, setPackStage] = useState("");
   const [repackNonce, setRepackNonce] = useState(0);
   const activeJobRef = useRef<NestingRunHandle | null>(null);
+  const skipNextAutoPackRef = useRef(false);
 
   // Estado de edição interativa (peça selecionada, peças travadas, ajustes manuais)
   const [viewMode, setViewMode] = useState<"2d" | "3d">("2d");
@@ -171,11 +180,19 @@ export default function MontagemPage() {
         .filter((f) => !names.has(f.name.toLowerCase()))
         .map((f) => {
           let patient = f.name.replace(/\.[^/.]+$/, "");
+          let clinic: string | null = null;
+          let orderCode: string | null = null;
+          let teeth: string | null = null;
+          let arch: "SUP" | "INF" | null = null;
           let workType: string | null = null;
           let version: string | null = null;
           try {
             const parsed = parseFileName(f.name, []);
             patient = parsed.patient || patient;
+            clinic = parsed.clinic || null;
+            orderCode = parsed.orderCode || null;
+            teeth = parsed.teeth || null;
+            arch = parsed.arch || null;
             workType = parsed.workType;
             version = parsed.version || null;
           } catch {
@@ -186,6 +203,10 @@ export default function MontagemPage() {
             file: f,
             name: f.name,
             patient: patient.toUpperCase(),
+            clinic,
+            orderCode,
+            teeth,
+            arch,
             workType,
             version,
             size: null,
@@ -195,17 +216,22 @@ export default function MontagemPage() {
           } as UploadModel;
         });
 
+      // Alerta apenas quando há versão revisada ou duplicidade da MESMA arcada/dente
+      // (não dispara falso alarme para pares normais Superior + Inferior do mesmo paciente!)
       for (const freshModel of fresh) {
         const existing = prev.find((p) => p.patient === freshModel.patient);
         if (existing) {
           if (freshModel.version) {
             toast.warning(
-              `Versão atualizada detectada para ${freshModel.patient} (${freshModel.version}). Pode substituir o anterior ou imprimir ambos.`,
+              `Versão atualizada detectada para ${freshModel.patient} (${freshModel.version}).`,
               { duration: 6000 }
             );
-          } else {
+          } else if (
+            (!freshModel.teeth && !freshModel.arch) ||
+            (freshModel.teeth && existing.teeth === freshModel.teeth)
+          ) {
             toast.warning(
-              `Atenção: O paciente ${freshModel.patient} já possui outro modelo nesta montagem.`,
+              `Atenção: ${freshModel.patient} já possui um modelo semelhante nesta montagem.`,
               { duration: 5000 }
             );
           }
@@ -368,6 +394,10 @@ export default function MontagemPage() {
   ]);
 
   useEffect(() => {
+    if (skipNextAutoPackRef.current) {
+      skipNextAutoPackRef.current = false;
+      return;
+    }
     const t = setTimeout(() => {
       executePacking("standard", false);
     }, 220);
@@ -413,9 +443,34 @@ export default function MontagemPage() {
 
   const lockedIdSet = useMemo(() => new Set(Object.keys(lockedById)), [lockedById]);
 
+  // Etiquetas curtas com o NOME REAL do paciente para exibir direto na mesa (ex.: "TELMA · 16-26")
+  const displayLabelById = useMemo(() => {
+    return buildPlateDisplayLabels(
+      models.map((m) => ({
+        id: m.id,
+        patient: m.patient,
+        teeth: m.teeth,
+        arch: m.arch,
+      }))
+    );
+  }, [models]);
+
+  // Rótulo completo amigável (ex.: "TELMA ALVES DE MORAES · 16-26")
+  const fullLabelById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of models) {
+      const suffix = m.teeth ? ` · ${m.teeth}` : m.arch ? ` (${m.arch})` : "";
+      map.set(m.id, `${m.patient}${suffix}`);
+    }
+    return map;
+  }, [models]);
+
   const labelById = useMemo(() => {
     const map = new Map<string, string>();
-    for (const m of models) map.set(m.id, `${m.patient} (${m.name})`);
+    for (const m of models) {
+      const suffix = m.teeth ? ` [${m.teeth}]` : "";
+      map.set(m.id, `${m.patient}${suffix} (${m.name})`);
+    }
     return map;
   }, [models]);
 
@@ -442,9 +497,9 @@ export default function MontagemPage() {
     [activePlateIdx]
   );
 
-  // Edição manual direta: girar peça mantendo o centro estável!
-  const handleRotatePiece = useCallback(
-    (id: string, deltaDeg: number) => {
+  // Edição manual direta: definir ângulo exato mantendo o centro estável (alça 360° e botões!)
+  const handleSetPieceAngle = useCallback(
+    (id: string, exactAngleDeg: number) => {
       setMultiResult((prev) => {
         if (!prev) return prev;
         const idx = Math.min(activePlateIdx, prev.plates.length - 1);
@@ -453,11 +508,10 @@ export default function MontagemPage() {
         const target = plate.placed.find((p) => p.id === id);
         if (!target) return prev;
 
-        const nextAngle = (((Math.round(target.angle + deltaDeg) % 360) + 360) % 360);
+        const nextAngle = ((Math.round(exactAngleDeg) % 360) + 360) % 360;
         const baseGrid = gridsById.current.get(id) || null;
         const rotData = buildRotatedPlacedPixels(baseGrid, target.w, target.d, nextAngle, 0.5);
 
-        // Mantém o centro da peça parado enquanto ela gira
         const oldCx = target.x + target.placedW / 2;
         const oldCy = target.y + target.placedD / 2;
         const nx = Math.round((oldCx - rotData.placedW / 2) * 10) / 10;
@@ -488,6 +542,16 @@ export default function MontagemPage() {
       });
     },
     [activePlateIdx]
+  );
+
+  // Edição manual direta: girar peça por incremento relativo
+  const handleRotatePiece = useCallback(
+    (id: string, deltaDeg: number) => {
+      const target = activePlate?.placed.find((p) => p.id === id);
+      if (!target) return;
+      handleSetPieceAngle(id, target.angle + deltaDeg);
+    },
+    [activePlate, handleSetPieceAngle]
   );
 
   // Trava / destrava posição de uma peça na mesa
@@ -597,6 +661,7 @@ export default function MontagemPage() {
         const m = models.find((mod) => mod.id === p.id);
         return {
           patient: m?.patient || "PACIENTE",
+          clinic: m?.clinic || "Laboratório",
           fileName: m?.name || "modelo.stl",
           workType: m?.workType || "MODELO",
         };
@@ -605,7 +670,7 @@ export default function MontagemPage() {
       const cardsRes = await OdontoPrintService.createPrintCards(
         placedModels.map((pm) => ({
           patient: pm.patient,
-          clinic: "Laboratório",
+          clinic: pm.clinic,
           cadista: "Montagem de Mesa",
           work_type: pm.workType,
           file_name: pm.fileName,
@@ -648,8 +713,8 @@ export default function MontagemPage() {
       `${mesaTitle} — chapa ${effW}×${effD}mm (${printer?.name || "Chapa"})`,
       `Ocupação sólida: ${Math.round(activePlate.utilization * 100)}% · ${activePlate.placed.length} peça(s) · folga ${gap}mm · borda ${margin}mm`,
       ...activePlate.placed.map(
-        (p, i) =>
-          `${i + 1}. ${labelById.get(p.id)} → x=${p.x} y=${p.y} (${p.placedW}×${p.placedD}mm)${p.angle !== 0 ? ` · GIRAR ${p.angle}°` : ""}`
+        (p) =>
+          `• ${displayLabelById.get(p.id) || p.label} (${labelById.get(p.id)}) → x=${p.x} y=${p.y} (${p.placedW}×${p.placedD}mm)${p.angle !== 0 ? ` · GIRAR ${p.angle}°` : ""}`
       ),
     ];
     try {
@@ -785,18 +850,81 @@ export default function MontagemPage() {
     }
   };
 
-  const removeModel = (id: string) => {
-    trianglesById.current.delete(id);
-    gridsById.current.delete(id);
-    if (selectedId === id) setSelectedId(null);
-    setLockedById((prev) => {
-      if (!prev[id]) return prev;
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    setModels((prev) => prev.filter((m) => m.id !== id));
-  };
+  const removeModel = useCallback(
+    (id: string) => {
+      const removedModel = models.find((m) => m.id === id);
+      const removedTris = trianglesById.current.get(id);
+      const removedGrid = gridsById.current.get(id);
+      const removedLock = lockedById[id];
+      const prevMulti = multiResult;
+      const prevIdx = activePlateIdx;
+      const niceLabel = displayLabelById.get(id) || removedModel?.patient || "Modelo";
+
+      // Remove imediatamente da mesa e da lista sem embaralhar os outros modelos já ajustados!
+      skipNextAutoPackRef.current = true;
+      trianglesById.current.delete(id);
+      gridsById.current.delete(id);
+      if (selectedId === id) setSelectedId(null);
+
+      setLockedById((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+
+      setModels((prev) => prev.filter((m) => m.id !== id));
+
+      setMultiResult((prev) => {
+        if (!prev) return prev;
+        const nextPlates = prev.plates
+          .map((pl) => ({
+            ...pl,
+            placed: pl.placed.filter((p) => p.id !== id),
+            unplaced: pl.unplaced.filter((u) => u.id !== id),
+          }))
+          .filter((pl) => pl.placed.length > 0);
+        const nextUnplaceable = prev.unplaceable.filter((u) => u.id !== id);
+        if (nextPlates.length === 0 && nextUnplaceable.length === 0) return null;
+        return {
+          ...prev,
+          plates: nextPlates,
+          unplaceable: nextUnplaceable,
+        };
+      });
+
+      setActivePlateIdx((prev) => {
+        const remainingPlates = (prevMulti?.plates || [])
+          .map((pl) => pl.placed.filter((p) => p.id !== id))
+          .filter((arr) => arr.length > 0).length;
+        return remainingPlates > 0 ? Math.min(prev, remainingPlates - 1) : 0;
+      });
+
+      if (removedModel) {
+        toast.info(`"${niceLabel}" removido da mesa.`, {
+          duration: 7000,
+          action: {
+            label: "Desfazer",
+            onClick: () => {
+              skipNextAutoPackRef.current = true;
+              if (removedTris) trianglesById.current.set(id, removedTris);
+              if (removedGrid) gridsById.current.set(id, removedGrid);
+              if (removedLock) {
+                setLockedById((prev) => ({ ...prev, [id]: removedLock }));
+              }
+              setModels((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, removedModel]));
+              if (prevMulti) {
+                setMultiResult(prevMulti);
+                setActivePlateIdx(prevIdx);
+              }
+              setSelectedId(id);
+            },
+          },
+        });
+      }
+    },
+    [models, lockedById, multiResult, activePlateIdx, selectedId, displayLabelById]
+  );
 
   const clearAllModels = () => {
     activeJobRef.current?.cancel();
@@ -1195,7 +1323,23 @@ export default function MontagemPage() {
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="font-mono font-bold text-white truncate">{m.patient}</p>
+                        <p className="font-bold text-white truncate">{m.patient}</p>
+                        {m.teeth && (
+                          <span
+                            className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold border ${
+                              m.arch === "INF"
+                                ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
+                                : "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                            }`}
+                          >
+                            {m.arch ? `${m.arch} · ` : ""}{m.teeth}
+                          </span>
+                        )}
+                        {m.orderCode && (
+                          <span className="text-[9px] px-1.5 py-0.2 rounded font-mono bg-slate-800/90 text-slate-300 border border-slate-700">
+                            OS {m.orderCode}
+                          </span>
+                        )}
                         {(() => {
                           const b = getWorkTypeBadgeInfo(m.workType);
                           return (
@@ -1220,7 +1364,9 @@ export default function MontagemPage() {
                           </span>
                         )}
                       </div>
-                      <p className="text-[10px] text-slate-500 truncate">{m.name}</p>
+                      <p className="text-[10px] text-slate-500 truncate">
+                        {m.clinic ? `${m.clinic} · ` : ""}{m.name}
+                      </p>
                     </div>
                     {s ? (
                       <span className="text-slate-300 shrink-0 text-[11px] font-mono">
@@ -1507,10 +1653,12 @@ export default function MontagemPage() {
                 viewMode={viewMode}
                 plateW={effW}
                 plateD={effD}
+                gap={gap}
                 margin={margin}
                 placed={activePlate.placed}
                 trianglesById={trianglesById.current}
-                labelById={labelById}
+                displayLabelById={displayLabelById}
+                fullLabelById={fullLabelById}
                 lockedIds={lockedIdSet}
                 selectedId={selectedId}
                 collisions={collisions}
@@ -1518,7 +1666,9 @@ export default function MontagemPage() {
                 onSelect={setSelectedId}
                 onMovePiece={handleMovePiece}
                 onRotatePiece={handleRotatePiece}
+                onSetPieceAngle={handleSetPieceAngle}
                 onToggleLock={handleToggleLock}
+                onRemovePiece={removeModel}
               />
 
               {/* Lista de peças posicionadas na mesa ativa + ações rápidas */}
@@ -1529,6 +1679,8 @@ export default function MontagemPage() {
                     const isLocked = lockedIdSet.has(p.id);
                     const hasErr =
                       collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
+                    const pillName = displayLabelById.get(p.id) || p.label;
+                    const fullName = fullLabelById.get(p.id) || pillName;
                     return (
                       <li
                         key={p.id}
@@ -1545,9 +1697,14 @@ export default function MontagemPage() {
                           className="w-2.5 h-2.5 rounded-full shrink-0"
                           style={{ background: hasErr ? "#fb7185" : PLATE_COLORS[i % PLATE_COLORS.length] }}
                         />
-                        <span className="font-mono font-bold text-cyan-300 w-5">{i + 1}.</span>
-                        <span className="font-semibold text-white truncate flex-1">
-                          {labelById.get(p.id)}
+                        <span
+                          className="font-bold text-cyan-300 shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800"
+                          title={fullName}
+                        >
+                          {pillName}
+                        </span>
+                        <span className="font-medium text-slate-200 truncate flex-1" title={labelById.get(p.id)}>
+                          {fullName}
                         </span>
                         <span className="font-mono text-[10px] text-slate-400 shrink-0">
                           x={p.x} y={p.y} · {p.angle}°
@@ -1564,6 +1721,17 @@ export default function MontagemPage() {
                           title={isLocked ? "Destravar" : "Travar posição"}
                         >
                           {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeModel(p.id);
+                          }}
+                          className="p-0.5 rounded text-slate-500 hover:text-rose-400 transition"
+                          title="Remover este modelo da mesa"
+                        >
+                          <Trash2 className="w-3 h-3" />
                         </button>
                       </li>
                     );
@@ -1662,7 +1830,7 @@ export default function MontagemPage() {
             <table className="w-full text-[11px] text-left">
               <thead className="bg-slate-900/80 text-slate-400 border-b border-slate-800 text-[10px] sticky top-0">
                 <tr>
-                  <th className="py-2 px-3 w-8">Nº</th>
+                  <th className="py-2 px-3">Na Mesa</th>
                   <th className="py-2 px-3">Paciente / Caso</th>
                   <th className="py-2 px-3">Tipo</th>
                   <th className="py-2 px-3 text-center">Lavado</th>
@@ -1671,14 +1839,17 @@ export default function MontagemPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {activePlate?.placed.map((p, idx) => {
+                {activePlate?.placed.map((p) => {
                   const m = models.find((mod) => mod.id === p.id);
                   const b = getWorkTypeBadgeInfo(m?.workType);
+                  const tag = displayLabelById.get(p.id) || m?.patient || "MODELO";
                   return (
                     <tr key={p.id} className="hover:bg-slate-900/40">
-                      <td className="py-2 px-3 font-mono font-bold text-cyan-400">{idx + 1}</td>
+                      <td className="py-2 px-3 font-bold text-cyan-400 whitespace-nowrap">{tag}</td>
                       <td className="py-2 px-3">
-                        <span className="font-bold text-white block">{m?.patient || "PACIENTE"}</span>
+                        <span className="font-bold text-white block">
+                          {m?.patient || "PACIENTE"}{m?.orderCode ? ` · OS ${m.orderCode}` : ""}
+                        </span>
                         <span className="text-[10px] text-slate-500">{m?.name}</span>
                       </td>
                       <td className="py-2 px-3">
