@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import type { PlacedItem } from "@/lib/plate-nesting";
 import {
   buildThermalReceiptHtml,
+  compactPatientDisplayName,
   groupPlateItemsByPatient,
   printReceiptHtml,
   renderMonochromePlateMapDataUrl,
@@ -14,7 +15,7 @@ import {
   isWebSerialSupported,
   pickAnySerialPortAndPrint,
   printDirectToBematechUsb,
-  renderThermalReceiptCanvas,
+  renderThermalReceiptCanvases,
 } from "@/lib/bematech-usb";
 import { buildMesaQrUrl } from "@/lib/mesa-qr";
 import { generateQRCodeSvg } from "@/lib/qrcode";
@@ -84,7 +85,7 @@ export function ThermalReceiptModal({
   onEnsureSentToQueue,
 }: ThermalReceiptModalProps) {
   const [paperFormat, setPaperFormat] = useState<"80mm" | "a4">("80mm");
-  const [verticalMap, setVerticalMap] = useState<boolean>(true);
+  const [ticketOrientation, setTicketOrientation] = useState<"landscape" | "portrait">("landscape");
   const [includeQr, setIncludeQr] = useState<boolean>(true);
   const [autoSendToQueue, setAutoSendToQueue] = useState<boolean>(true);
   const [sendingQueueNow, setSendingQueueNow] = useState<boolean>(false);
@@ -97,6 +98,7 @@ export function ThermalReceiptModal({
   const [webSerialReady, setWebSerialReady] = useState<boolean>(false);
   const [printedAt, setPrintedAt] = useState<Date>(() => new Date());
   const [thermalPreviewUrl, setThermalPreviewUrl] = useState<string | null>(null);
+  const [paperLengthCm, setPaperLengthCm] = useState<number | null>(null);
 
   // Carrega preferências salvas do técnico / laboratório
   useEffect(() => {
@@ -134,9 +136,7 @@ export function ThermalReceiptModal({
     [placed, metaById, displayLabelById]
   );
 
-  // Em A4, horizontal ocupa toda a folha; em 80mm térmico, vertical deixa o desenho ~2,5x maior!
-  const effectiveVertical = paperFormat === "80mm" ? verticalMap && plateW > plateD : false;
-
+  // Desenho da mesa em PNG p/ versão A4 e fallback
   const mapImageDataUrl = useMemo(() => {
     if (!open || placed.length === 0) return null;
     return renderMonochromePlateMapDataUrl({
@@ -146,9 +146,9 @@ export function ThermalReceiptModal({
       placed,
       displayLabelById,
       mapNumberById,
-      rotateVertical: effectiveVertical,
+      rotateVertical: false,
     });
-  }, [open, plateW, plateD, margin, placed, displayLabelById, mapNumberById, effectiveVertical]);
+  }, [open, plateW, plateD, margin, placed, displayLabelById, mapNumberById]);
 
   const siteOrigin =
     typeof window !== "undefined" ? window.location.origin : "https://odontoprint.app";
@@ -159,7 +159,7 @@ export function ThermalReceiptModal({
   );
 
   const previewQrSvg = useMemo(
-    () => (includeQr ? generateQRCodeSvg(qrTargetUrl, 108) : ""),
+    () => (includeQr ? generateQRCodeSvg(qrTargetUrl, 116) : ""),
     [includeQr, qrTargetUrl]
   );
 
@@ -173,6 +173,7 @@ export function ThermalReceiptModal({
       printerName,
       plateW,
       plateD,
+      margin,
       plateIndex,
       totalPlates,
       utilizationPct,
@@ -185,8 +186,12 @@ export function ThermalReceiptModal({
       notes,
       totalPieces: placed.length,
       patientGroups,
+      placed,
+      displayLabelById,
+      mapNumberById,
       mapImageDataUrl,
-      mapRotatedVertical: effectiveVertical,
+      mapRotatedVertical: false,
+      ticketOrientation,
       paperFormat,
       includeQrCode: includeQr,
       qrTargetUrl: buildMesaQrUrl(siteOrigin, effBatch?.batchId),
@@ -195,10 +200,11 @@ export function ThermalReceiptModal({
     };
   };
 
-  // Gera prévia exata de 576 dots (100% idêntica ao bitmap enviado à Bematech MP-4200 TH!)
+  // Gera prévia exata em 203 dpi (100% fiel ao bitmap enviado à Bematech MP-4200 TH!)
   useEffect(() => {
     if (!open || paperFormat !== "80mm" || placed.length === 0) {
       setThermalPreviewUrl(null);
+      setPaperLengthCm(null);
       return;
     }
     let cancelled = false;
@@ -207,6 +213,7 @@ export function ThermalReceiptModal({
       printerName,
       plateW,
       plateD,
+      margin,
       plateIndex,
       totalPlates,
       utilizationPct,
@@ -219,20 +226,31 @@ export function ThermalReceiptModal({
       notes,
       totalPieces: placed.length,
       patientGroups,
+      placed,
+      displayLabelById,
+      mapNumberById,
       mapImageDataUrl,
-      mapRotatedVertical: effectiveVertical,
+      mapRotatedVertical: false,
+      ticketOrientation,
       paperFormat: "80mm",
       includeQrCode: includeQr,
       qrTargetUrl,
       batchNumber: linkedBatch?.batchNumber ?? null,
       hasLinkedBatch: Boolean(linkedBatch?.batchId),
     };
-    renderThermalReceiptCanvas(payload)
-      .then((canvas) => {
-        if (!cancelled) setThermalPreviewUrl(canvas.toDataURL("image/png"));
+    renderThermalReceiptCanvases(payload)
+      .then(({ previewCanvas, printCanvas }) => {
+        if (!cancelled) {
+          setThermalPreviewUrl(previewCanvas.toDataURL("image/png"));
+          // 8 dots = 1 mm na cabeça térmica 203 dpi -> comprimento real aproximado em cm
+          setPaperLengthCm(Math.round(printCanvas.height / 8) / 10);
+        }
       })
       .catch(() => {
-        if (!cancelled) setThermalPreviewUrl(null);
+        if (!cancelled) {
+          setThermalPreviewUrl(null);
+          setPaperLengthCm(null);
+        }
       });
     return () => {
       cancelled = true;
@@ -244,6 +262,7 @@ export function ThermalReceiptModal({
     printerName,
     plateW,
     plateD,
+    margin,
     plateIndex,
     totalPlates,
     utilizationPct,
@@ -254,10 +273,12 @@ export function ThermalReceiptModal({
     operator,
     resin,
     notes,
-    placed.length,
+    placed,
     patientGroups,
+    displayLabelById,
+    mapNumberById,
     mapImageDataUrl,
-    effectiveVertical,
+    ticketOrientation,
     includeQr,
     qrTargetUrl,
     linkedBatch,
@@ -319,7 +340,13 @@ export function ThermalReceiptModal({
       const activeBatch = await resolveBatchBeforePrint();
       const now = new Date();
       setPrintedAt(now);
-      const html = buildThermalReceiptHtml(buildReceiptPayload(now, activeBatch));
+      const payload = buildReceiptPayload(now, activeBatch);
+      let preRenderedThermalImageUrl: string | null = null;
+      if (paperFormat === "80mm") {
+        const { printCanvas } = await renderThermalReceiptCanvases(payload);
+        preRenderedThermalImageUrl = printCanvas.toDataURL("image/png");
+      }
+      const html = buildThermalReceiptHtml(payload, { preRenderedThermalImageUrl });
       await printReceiptHtml(html);
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Erro ao abrir a impressão.");
@@ -328,22 +355,22 @@ export function ThermalReceiptModal({
     }
   };
 
-  const dateStr = printedAt.toLocaleDateString("pt-BR");
+  const dateStr = printedAt.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
   const timeStr = printedAt.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
   const plateBadge =
-    totalPlates > 1 ? `MESA ${plateIndex + 1} DE ${totalPlates}` : `MESA ${plateIndex + 1}`;
+    totalPlates > 1 ? `MESA ${plateIndex + 1}/${totalPlates}` : `MESA ${plateIndex + 1}`;
 
   return (
     <Dialog
       open={open}
       onOpenChange={onOpenChange}
-      className="max-w-4xl"
-      title={`Imprimir Comanda da Mesa — ${printerName}`}
-      description="Layout em preto e branco de alto contraste feito sob medida para Bematech MP-4200 TH (bobina 80 mm) ou folha A4."
+      className="max-w-5xl"
+      title={`Imprimir Comanda — ${printerName}`}
+      description="Comanda resumida deitada para Bematech MP-4200 TH (80 mm): economiza papel e deixa nomes e mesa gigantes."
     >
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-1">
         {/* Coluna Esquerda: Configurações rápidas antes de imprimir */}
-        <div className="lg:col-span-5 space-y-3.5 text-xs">
+        <div className="lg:col-span-4 space-y-3.5 text-xs">
           {/* Formato: Térmica 80mm vs A4 */}
           <div className="space-y-1.5">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -377,39 +404,39 @@ export function ThermalReceiptModal({
             </div>
           </div>
 
-          {/* Orientação do desenho da mesa (no modo 80mm) */}
-          {paperFormat === "80mm" && plateW > plateD && (
+          {/* Orientação da Comanda (Deitada padrão p/ economizar papel + letras gigantes!) */}
+          {paperFormat === "80mm" && (
             <div className="space-y-1.5">
               <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Tamanho do Desenho da Mesa
+                Orientação da Comanda
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setVerticalMap(true)}
+                  onClick={() => setTicketOrientation("landscape")}
                   className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition ${
-                    verticalMap
-                      ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                    ticketOrientation === "landscape"
+                      ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
                       : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
                   }`}
                 >
                   <RotateCw className="w-3 h-3" />
-                  Grande (Vertical)
+                  Deitada (Padrão)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setVerticalMap(false)}
+                  onClick={() => setTicketOrientation("portrait")}
                   className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition ${
-                    !verticalMap
+                    ticketOrientation === "portrait"
                       ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
                       : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
                   }`}
                 >
-                  Compacto (Horiz.)
+                  Em pé
                 </button>
               </div>
               <p className="text-[10px] text-slate-500">
-                O modo <strong>Grande (Vertical)</strong> gira a chapa ao longo da bobina para os nomes saírem 2,5× maiores no papel térmico.
+                <strong>Deitada</strong> gasta metade do papel e deixa a mesa e os nomes bem maiores.
               </p>
             </div>
           )}
@@ -603,157 +630,97 @@ export function ThermalReceiptModal({
         </div>
 
         {/* Coluna Direita: Prévia fiel em papel térmico branco 80mm! */}
-        <div className="lg:col-span-7 flex flex-col items-center bg-slate-950/80 border border-slate-800 rounded-2xl p-4 max-h-[68vh] overflow-y-auto">
-          <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold mb-2.5 flex items-center gap-1.5">
-            <Receipt className="w-3.5 h-3.5 text-cyan-400" />
-            Prévia Real da Comanda ({paperFormat === "80mm" ? "Bobina 80 mm" : "Folha A4"})
+        <div className="lg:col-span-8 flex flex-col items-center justify-start bg-slate-950/80 border border-slate-800 rounded-2xl p-4 max-h-[70vh] overflow-y-auto">
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold flex items-center gap-1.5">
+              <Receipt className="w-3.5 h-3.5 text-cyan-400" />
+              Prévia Real ({paperFormat === "80mm" ? (ticketOrientation === "landscape" ? "Bematech 80 mm · Deitada" : "Bematech 80 mm · Em pé") : "Folha A4"})
+            </div>
+            {paperFormat === "80mm" && paperLengthCm !== null && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                ~{paperLengthCm.toFixed(1).replace(".", ",")} cm de papel
+              </span>
+            )}
           </div>
 
-          {/* Tira de papel branco térmico fiel (em 80mm exibe o bitmap exato de 576 dots que vai p/ a cabeça térmica!) */}
+          {/* Tira de papel branco térmico fiel ao bitmap enviado à cabeça térmica! */}
           {paperFormat === "80mm" && thermalPreviewUrl ? (
-            <div className="bg-white shadow-2xl rounded-sm border border-slate-300 p-2 w-[308px]">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={thermalPreviewUrl}
-                alt="Prévia exata da comanda térmica 80 mm"
-                className="w-full h-auto block"
-              />
+            <div className="w-full flex flex-col items-center">
+              <div
+                className={`bg-white shadow-2xl rounded-sm border border-slate-300 p-2 ${
+                  ticketOrientation === "landscape" ? "w-full max-w-[660px]" : "w-[308px]"
+                }`}
+              >
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={thermalPreviewUrl}
+                  alt="Prévia exata da comanda térmica 80 mm"
+                  className="w-full h-auto block"
+                />
+              </div>
+              {ticketOrientation === "landscape" && (
+                <p className="mt-2.5 text-[10.5px] text-slate-400 text-center">
+                  Na Bematech 80 mm ela sai girada automaticamente ao longo da bobina (cartão horizontal de 72 mm de altura).
+                </p>
+              )}
             </div>
           ) : (
             <div
-              className={`bg-white text-black shadow-2xl rounded-sm border border-slate-300 p-3.5 font-sans transition-all ${
-                paperFormat === "80mm" ? "w-[300px]" : "w-full max-w-[440px]"
+              className={`bg-white text-black shadow-2xl rounded-sm border border-slate-300 p-4 font-sans transition-all ${
+                paperFormat === "80mm" ? "w-[300px]" : "w-full max-w-[520px]"
               }`}
             >
-            {/* Cabeçalho preto ODONTOPRINT */}
-            <div className="bg-black text-white text-center py-2.5 px-2 rounded-md">
-              <div className="text-xl font-black tracking-[0.14em] leading-none">ODONTOPRINT</div>
-              <div className="text-[9px] font-bold tracking-wider uppercase mt-1 opacity-95">
-                Comanda de Mesa · Controle de Setor
-              </div>
-            </div>
-
-            {/* Faixa Mesa + Totais */}
-            <div className="mt-2 border-2 border-black rounded px-2 py-1 flex items-center justify-between text-[11px] font-black">
-              <span>{plateBadge}</span>
-              <span>
-                {placed.length} {placed.length === 1 ? "MODELO" : "MODELOS"} · {patientGroups.length}{" "}
-                {patientGroups.length === 1 ? "PAC." : "PACS."}
-              </span>
-            </div>
-
-            {/* Metadados: Data/Hora, Impressora, Chapa, Previsão, Setor, Resina */}
-            <div className="mt-2 py-1.5 border-y border-dashed border-black text-[10.5px] space-y-0.5 leading-snug">
-              <div className="flex justify-between gap-2">
-                <span className="font-bold uppercase">Data / Hora:</span>
-                <span className="font-black text-right">
-                  {dateStr} às {timeStr}
+              {/* Cabeçalho enxuto: NOME DA IMPRESSORA em destaque (sem logo gigante!) */}
+              <div className="bg-black text-white py-2 px-3 rounded-md flex items-center justify-between gap-2">
+                <div className="text-lg font-black uppercase leading-none truncate">
+                  {printerName}
+                </div>
+                <span className="text-[11px] font-black border border-white rounded px-2 py-0.5 shrink-0">
+                  {plateBadge} · {placed.length} pc
                 </span>
               </div>
-              <div className="flex justify-between gap-2">
-                <span className="font-bold uppercase">Impressora:</span>
-                <span className="font-black text-right">{printerName}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="font-bold uppercase">Chapa / Uso:</span>
-                <span className="font-black text-right">
-                  {plateW}×{plateD}mm · {utilizationPct}%
+
+              {/* Barra resumida: somente FIM (só horário), Data/Hora e Resina */}
+              <div className="mt-2 pb-1.5 border-b-2 border-black flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs font-black">
+                {completionLabel && <span>FIM: {completionLabel}</span>}
+                <span>
+                  {dateStr} {timeStr}
                 </span>
+                {resin.trim() && <span>RESINA: {resin.trim()}</span>}
+                {operator.trim() && <span>OP: {operator.trim()}</span>}
               </div>
-              {durationLabel && (
-                <div className="flex justify-between gap-2">
-                  <span className="font-bold uppercase">Previsão:</span>
-                  <span className="font-black text-right">
-                    {durationLabel}
-                    {completionLabel ? ` (Fim ${completionLabel})` : ""}
-                  </span>
+
+              {notes.trim() && (
+                <div className="mt-2 border border-black rounded px-2 py-1 text-xs font-black">
+                  OBS: {notes.trim()}
                 </div>
               )}
-              {resin.trim() && (
-                <div className="flex justify-between gap-2">
-                  <span className="font-bold uppercase">Resina:</span>
-                  <span className="font-black text-right">{resin.trim()}</span>
-                </div>
-              )}
-              {operator.trim() && (
-                <div className="flex justify-between gap-2">
-                  <span className="font-bold uppercase">Operador:</span>
-                  <span className="font-black text-right">{operator.trim()}</span>
-                </div>
-              )}
-            </div>
 
-            {notes.trim() && (
-              <div className="mt-2 border border-black rounded px-2 py-1 text-[10px] font-bold">
-                OBS: {notes.trim()}
-              </div>
-            )}
-
-            {/* Lista agrupada por paciente: PACIENTE: JAMILE [3 TRABALHOS] */}
-            <div className="mt-2.5 pb-0.5 border-b-2 border-black flex items-center justify-between text-[11px] font-black uppercase">
-              <span>Pacientes e Trabalhos</span>
-              <span>{placed.length} pc</span>
-            </div>
-
-            <div className="mt-1.5 space-y-1.5">
-              {patientGroups.map((grp) => {
-                const metaBits: string[] = [];
-                if (grp.orderCodes.length > 0) metaBits.push(`OS ${grp.orderCodes.join(", ")}`);
-                if (grp.clinics.length > 0) metaBits.push(grp.clinics.join(" / "));
-                return (
-                  <div key={grp.patient} className="border-[1.5px] border-black rounded p-1.5">
-                    <div className="flex items-start justify-between gap-1.5">
-                      <div className="text-[11px] font-black leading-tight break-words">
-                        PACIENTE: {grp.patient}
+              {/* Lista resumida de pacientes com fonte bem grande */}
+              <div className="mt-2 divide-y divide-dotted divide-black">
+                {patientGroups.map((grp) => {
+                  const nums = grp.pieces.map((p) => p.mapNumber).join(",");
+                  return (
+                    <div
+                      key={grp.patient}
+                      className="py-1 flex items-center justify-between gap-2 text-sm font-black"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-base leading-none">&#9744;</span>
+                        <span className="font-mono text-xs shrink-0">#{nums}</span>
+                        <span className="truncate">{compactPatientDisplayName(grp.patient)}</span>
                       </div>
-                      <span className="bg-black text-white text-[9px] font-black px-1.5 py-0.5 rounded shrink-0">
-                        {grp.workCountLabel}
+                      <span className="bg-black text-white text-xs font-black px-2 py-0.5 rounded shrink-0">
+                        {grp.count > 1 ? `×${grp.count}` : "1"}
                       </span>
                     </div>
-                    {metaBits.length > 0 && (
-                      <div className="text-[9px] font-bold mt-0.5 pb-0.5 border-b border-dotted border-black">
-                        {metaBits.join(" · ")}
-                      </div>
-                    )}
-                    <div className="mt-1 space-y-0.5">
-                      {grp.pieces.map((pc) => {
-                        const detail = [
-                          pc.teeth ? `Dentes ${pc.teeth}` : null,
-                          pc.arch,
-                          pc.workTypeLabel,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ");
-                        return (
-                          <div
-                            key={pc.id}
-                            className="flex items-baseline justify-between gap-1.5 text-[10px] leading-snug"
-                          >
-                            <div className="flex items-baseline gap-1 min-w-0">
-                              <span className="text-[11px] leading-none">&#9744;</span>
-                              <span className="font-mono font-black shrink-0">#{pc.mapNumber}</span>
-                              <span className="font-bold break-words">{detail}</span>
-                            </div>
-                            <span className="font-mono text-[9px] font-bold shrink-0">
-                              {pc.placedW}×{pc.placedD}mm
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
 
-            {/* Desenho real da mesa em P&B de alto contraste */}
-            {mapImageDataUrl && (
-              <>
-                <div className="mt-2.5 pb-0.5 border-b-2 border-black flex items-center justify-between text-[11px] font-black uppercase">
-                  <span>Desenho Real da Mesa</span>
-                  <span className="text-[9px]">{effectiveVertical ? "Vertical" : "Horizontal"}</span>
-                </div>
-                <div className="mt-1.5 border-[1.5px] border-black rounded p-1">
+              {/* Desenho real da mesa em P&B de alto contraste */}
+              {mapImageDataUrl && (
+                <div className="mt-2.5 border-[1.5px] border-black rounded p-1">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={mapImageDataUrl}
@@ -761,43 +728,26 @@ export function ThermalReceiptModal({
                     className="w-full h-auto block"
                   />
                 </div>
-              </>
-            )}
+              )}
 
-            {/* Checklist pós-processamento */}
-            <div className="mt-2.5 pt-2 border-t border-dashed border-black grid grid-cols-2 gap-1 text-[9.5px] font-extrabold">
-              <span>&#9744; Retirado da chapa</span>
-              <span>&#9744; Lavagem IPA</span>
-              <span>&#9744; Pós-cura UV</span>
-              <span>&#9744; Conferido CQ</span>
-            </div>
-
-            {/* Assinatura */}
-            <div className="mt-2.5 text-[9.5px] font-bold space-y-1.5">
-              <div>Recebido por: ___________________________</div>
-              <div>Hora entrega: ___________________________</div>
-            </div>
-
-            {/* Rodapé QR Code */}
-            {includeQr && previewQrSvg && (
-              <div className="mt-2.5 pt-2 border-t border-dashed border-black flex items-center justify-between gap-2">
-                <div className="text-[8.5px] font-bold leading-snug">
-                  <div className="font-black">ODONTOPRINT</div>
-                  <div>Aponte a câmera para abrir o sistema</div>
-                  <div>
-                    {dateStr} · {timeStr}
+              {/* Checklist resumido + QR Code */}
+              <div className="mt-2.5 pt-2 border-t border-dashed border-black flex items-center justify-between gap-3">
+                <div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs font-black">
+                    <span>&#9744; Retir.</span>
+                    <span>&#9744; Lav.</span>
+                    <span>&#9744; Cura</span>
+                    <span>&#9744; CQ</span>
+                  </div>
+                  <div className="text-[10px] font-bold mt-1.5">
+                    {linkedBatch ? "Bipe QR: 1º Fila · 2º Resina · 3º Fim" : "Bipe QR p/ abrir o sistema"}
                   </div>
                 </div>
-                <div dangerouslySetInnerHTML={{ __html: previewQrSvg }} />
+                {includeQr && previewQrSvg && (
+                  <div className="shrink-0" dangerouslySetInnerHTML={{ __html: previewQrSvg }} />
+                )}
               </div>
-            )}
-
-            {paperFormat === "80mm" && (
-              <div className="mt-2.5 pt-1 border-t border-dashed border-black text-center text-[8.5px] font-bold tracking-wider">
-                ✂ ODONTOPRINT · DESTAQUE AQUI ✂
-              </div>
-            )}
-          </div>
+            </div>
           )}
         </div>
       </div>

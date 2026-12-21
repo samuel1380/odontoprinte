@@ -1,19 +1,23 @@
 /**
  * Impressão Direta USB via Web Serial API para Bematech MP-4200 TH (e térmicas 80 mm ESC/POS).
  *
- * Engenharia anti-overflow específica para a Bematech MP-4200 TH:
- * - O buffer RX interno da MP-4200 TH tem 4 KB (4.096 bytes).
- * - Por isso, cada faixa `GS v 0` tem no máximo 24 linhas (24 × 72 + 8 = 1.736 bytes < 4 KB)
- *   seguida do handshake síncrono `GS r 1` (`1D 72 01`): o próximo bloco SÓ é enviado depois que
- *   a própria impressora confirma (byte de status) que consumiu o bloco anterior!
- * - Consulta `1D F9 43 00` (read-only) antes de imprimir: só alterna para ESC/POS se a impressora
- *   responder `0x00` (ESC/BEMA). Se já estiver em `0x01` (ESC/POS), envia apenas `ESC @` limpo!
- * - QR Code desenhado direto da matriz `generateQRCodeMatrix` (zero dependência de SVG assíncrono).
- * - Aguarda o `GS r 1` final após o corte de guilhotina (`1B 64 06` + `1D 56 42 00`) ANTES de
- *   fechar a porta serial — garantindo 0 corte no QR Code e 100% de fidelidade com a prévia!
+ * Design resumido de economia máxima de papel + legibilidade extrema:
+ * - Modo padrão "DEITADA" (paisagem 90° na bobina de 80 mm -> cartão horizontal de 72 mm × ~17 cm!):
+ *     • Sem logo gigante — destaque principal em fonte enorme para o NOME DA IMPRESSORA.
+ *     • Somente essencial: FIM (só horário), Data/Hora, Resina.
+ *     • Desenho real da mesa em ~1:2 de escala com nomes em fonte GIGANTE para leitura fácil.
+ *     • Lista enxuta de pacientes com fonte bem grande (24–26px bold).
+ *     • Checklist curto (Retir., Lav., Cura, CQ) + QR Code ISO/IEC 18004 grande (190×190 dots).
+ * - Engenharia anti-overflow exclusiva p/ Bematech MP-4200 TH:
+ *     • Bandas seguras de 24 linhas (1.736 bytes < buffer RX de 4 KB).
+ *     • Handshake síncrono `GS r 1` (`1D 72 01`) a cada banda + espera final antes de fechar porta.
  */
 
-import type { ThermalReceiptData } from "./plate-receipt";
+import {
+  compactPatientDisplayName,
+  drawMonochromePlateMapOnCtx,
+  type ThermalReceiptData,
+} from "./plate-receipt";
 import { generateQRCodeMatrix } from "./qrcode";
 
 /** Largura útil nativa da cabeça térmica 80 mm (Bematech MP-4200 TH: 72 mm × 8 dots/mm = 576 dots). */
@@ -22,7 +26,6 @@ export const THERMAL_BYTES_PER_ROW = THERMAL_DOTS_WIDTH / 8; // 72 bytes
 /** 24 linhas × 72 bytes + 8 header = 1.736 bytes (sempre abaixo do buffer RX de 4 KB da MP-4200 TH!). */
 export const SAFE_BAND_HEIGHT = 24;
 
-/** VIDs USB conhecidos de impressoras térmicas (evita confundir com scanners odontológicos tipo Medit!). */
 const THERMAL_USB_FILTERS: Array<{ usbVendorId: number }> = [
   { usbVendorId: 0x0b1b }, // Bematech (MP-4200 TH = VID 0x0B1B, PID 0x0003)
   { usbVendorId: 0x20d1 }, // Elgin (i7 / i8 / i9)
@@ -63,11 +66,6 @@ export function isWebSerialSupported(): boolean {
 /**
  * Empacota um buffer RGBA (largura múltipla de 8, padrão 576 dots) em bandas seguras `GS v 0`
  * (24 linhas = 1.736 bytes cada — jamais estoura o buffer RX de 4 KB da Bematech MP-4200 TH!).
- *
- * Retorna os pacotes estruturados:
- * - `init`: `1B 40` (`ESC @`) — limpo, sem bytes proprietários desnecessários
- * - `bands`: cada banda `GS v 0` (<= 1.736 bytes)
- * - `footer`: avanço de 6 linhas (`1B 64 06`) + guilhotina parcial limpa (`1D 56 42 00`)
  */
 export function encodeEscPosRasterBands(
   rgba: Uint8ClampedArray,
@@ -97,10 +95,10 @@ export function encodeEscPosRasterBands(
     const yL = rows & 0xff;
     const yH = (rows >> 8) & 0xff;
     const packet = new Uint8Array(8 + rows * bytesPerRow);
-    packet[0] = 0x1d; // GS
-    packet[1] = 0x76; // 'v'
-    packet[2] = 0x30; // '0'
-    packet[3] = 0x00; // m = 0 (normal 1:1 203 dpi)
+    packet[0] = 0x1d;
+    packet[1] = 0x76;
+    packet[2] = 0x30;
+    packet[3] = 0x00;
     packet[4] = xL;
     packet[5] = xH;
     packet[6] = yL;
@@ -126,8 +124,7 @@ export function encodeEscPosRasterBands(
     bands.push(packet);
   }
 
-  // Avança 6 linhas (~22 mm, superando a distância de ~18 mm entre a cabeça térmica e a lâmina da MP-4200 TH!)
-  // e aciona a guilhotina (GS V 66 0)
+  // Avança 6 linhas (~22 mm) para passar a lâmina da guilhotina e corta limpo (GS V 66 0)
   const footer =
     options?.cutPaper !== false
       ? new Uint8Array([0x1b, 0x64, 0x06, 0x1d, 0x56, 0x42, 0x00])
@@ -136,7 +133,6 @@ export function encodeEscPosRasterBands(
   return { init, bands, footer };
 }
 
-/** Compatibilidade direta para quem espera lista plana de pacotes. */
 export function encodeEscPosRasterPayload(
   rgba: Uint8ClampedArray,
   width: number,
@@ -154,24 +150,6 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
     img.onerror = () => resolve(null);
     img.src = src;
   });
-}
-
-function wrapLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
-  const words = text.split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [""];
-  const lines: string[] = [];
-  let cur = words[0];
-  for (let i = 1; i < words.length; i++) {
-    const next = `${cur} ${words[i]}`;
-    if (ctx.measureText(next).width <= maxWidth) {
-      cur = next;
-    } else {
-      lines.push(cur);
-      cur = words[i];
-    }
-  }
-  lines.push(cur);
-  return lines;
 }
 
 function drawRoundedRect(
@@ -197,8 +175,7 @@ function drawRoundedRect(
 }
 
 /**
- * Desenha um QR Code ISO/IEC 18004 P&B puro direto da matriz com zona de silêncio de 4 módulos
- * (100% escaneável por qualquer câmera de celular mesmo em bobina térmica 203 dpi!).
+ * Desenha QR Code ISO/IEC 18004 P&B puro direto da matriz com zona de silêncio oficial de 4 módulos.
  */
 function drawCrispQrCode(
   ctx: CanvasRenderingContext2D,
@@ -209,7 +186,7 @@ function drawCrispQrCode(
 ) {
   const matrix = generateQRCodeMatrix(text);
   const n = matrix.length;
-  const quiet = 4; // Zona de silêncio oficial ISO/IEC 18004
+  const quiet = 4;
   const totalMods = n + quiet * 2;
   const modPx = Math.max(3, Math.floor(targetSize / totalMods));
   const actualSize = modPx * totalMods;
@@ -228,398 +205,523 @@ function drawCrispQrCode(
   }
 }
 
+/** Gira um canvas horizontal `(W × 576)` em 90° horário para a cabeça térmica `(576 × W)`. */
+function rotateCanvas90CW(src: HTMLCanvasElement): HTMLCanvasElement {
+  const dst = document.createElement("canvas");
+  dst.width = src.height; // 576 dots exatos da cabeça térmica!
+  dst.height = src.width;
+  const ctx = dst.getContext("2d")!;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, dst.width, dst.height);
+  ctx.translate(dst.width, 0);
+  ctx.rotate(Math.PI / 2);
+  ctx.drawImage(src, 0, 0);
+  return dst;
+}
+
 /**
- * Renderiza toda a comanda da mesa (ODONTOPRINT, data/hora, impressora, pacientes agrupados,
- * desenho real da mesa, checklist, assinatura e QR Code) em um Canvas P&B exato de 576 dots
- * (100% idêntico tanto na prévia quanto na bobina da Bematech MP-4200 TH!).
+ * Renderiza o cartão horizontal ("DEITADA" — altura fixa 576 dots = 72 mm da bobina!)
+ * com economia máxima de papel, fonte gigante e desenho da mesa em escala ~1:2!
  */
-export async function renderThermalReceiptCanvas(
-  data: ThermalReceiptData
-): Promise<HTMLCanvasElement> {
-  const W = THERMAL_DOTS_WIDTH;
-  const pad = 12;
-  const innerW = W - pad * 2;
+async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTMLCanvasElement> {
+  const H = THERMAL_DOTS_WIDTH; // 576 dots = 72 mm da bobina Bematech
+  const pad = 10;
+  const headerH = 74;
+  const bodyY = pad + headerH + 8;
+  const bodyH = H - bodyY - pad; // ~474 dots (~59 mm de altura útil!)
 
-  const mapImg = data.mapImageDataUrl ? await loadImage(data.mapImageDataUrl) : null;
+  // 1. Largura do Mapa Real da Mesa (proporcional à chapa, grande e super legível!)
+  const ratio = data.plateW > 0 && data.plateD > 0 ? data.plateW / data.plateD : 1.6;
+  const mapColW = Math.max(430, Math.min(760, Math.round((bodyH - 36) * ratio) + 18));
 
-  // Estima altura dinâmica com folga generosa (suporta até 40+ modelos sem jamais cortar!)
-  const estMapH =
-    mapImg && mapImg.width > 0 ? Math.round((mapImg.height / mapImg.width) * (innerW - 12)) + 100 : 0;
-  const estPatientsH = data.patientGroups.reduce(
-    (sum, g) => sum + 120 + g.pieces.length * 36,
-    0
-  );
-  const maxTempH = Math.max(2600, 1100 + estPatientsH + estMapH);
+  // 2. Largura das colunas de Pacientes (fonte gigante 26–30px sem esmagar letras!)
+  const fewPatients = data.patientGroups.length <= 7;
+  const rowH = fewPatients ? 52 : 42;
+  const patFontPx = fewPatients ? 29 : 26;
+  const maxRowsPerCol = Math.max(1, Math.floor((bodyH - 36) / rowH));
+  const patientCols = Math.max(1, Math.ceil(data.patientGroups.length / maxRowsPerCol));
+  const patColW = 385;
+  const patientsTotalW = patientCols * patColW + (patientCols - 1) * 14;
 
-  const temp = document.createElement("canvas");
-  temp.width = W;
-  temp.height = maxTempH;
-  const ctx = temp.getContext("2d")!;
+  // 3. Coluna direita: QR Code grande (212×212, >=4 dots/módulo) + Checklist compacto
+  const rightColW = data.includeQrCode !== false ? 224 : 188;
+
+  const gap = 14;
+  const totalW = pad + mapColW + gap + patientsTotalW + gap + rightColW + pad;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = totalW;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d")!;
   ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, W, maxTempH);
+  ctx.fillRect(0, 0, totalW, H);
 
-  let y = 12;
-
-  // 1. Cabeçalho ODONTOPRINT (moldura preta grossa + tarja preta superior -> super nítido sem superaquecer a cabeça térmica!)
-  const bannerH = 98;
+  // ============================================================================
+  // CABEÇALHO COMPACTO (SEM LOGO GIGANTE — NOME DA IMPRESSORA + FIM + RESINA + DATA/HORA)
+  // ============================================================================
   ctx.fillStyle = "#000000";
-  drawRoundedRect(ctx, pad, y, innerW, bannerH, 12);
+  drawRoundedRect(ctx, pad, pad, totalW - pad * 2, headerH, 10);
   ctx.fill();
-  ctx.fillStyle = "#ffffff";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.font = "900 46px Arial, Helvetica, sans-serif";
-  ctx.fillText("ODONTOPRINT", W / 2, y + 38);
-  ctx.font = "700 18px Arial, Helvetica, sans-serif";
-  ctx.fillText("COMANDA DE MESA · CONTROLE DE SETOR", W / 2, y + 76);
-  y += bannerH + 14;
 
-  // 2. Faixa Mesa + Totais
   const plateBadge =
     data.totalPlates > 1
-      ? `MESA ${data.plateIndex + 1} DE ${data.totalPlates}`
+      ? `MESA ${data.plateIndex + 1}/${data.totalPlates}`
       : `MESA ${data.plateIndex + 1}`;
-  const totalsText = `${data.totalPieces} ${data.totalPieces === 1 ? "MODELO" : "MODELOS"} · ${data.patientGroups.length} ${data.patientGroups.length === 1 ? "PAC." : "PACS."}`;
-
-  ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 3;
-  drawRoundedRect(ctx, pad, y, innerW, 44, 8);
-  ctx.stroke();
-  ctx.fillStyle = "#000000";
-  ctx.font = "900 22px Arial, Helvetica, sans-serif";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "middle";
-  ctx.fillText(plateBadge, pad + 12, y + 23);
-  ctx.textAlign = "right";
-  ctx.fillText(totalsText, W - pad - 12, y + 23);
-  y += 56;
-
-  // 3. Bloco de Metadados
-  const dateStr = data.printedAt.toLocaleDateString("pt-BR");
+  const dateStr = data.printedAt.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
   const timeStr = data.printedAt.toLocaleTimeString("pt-BR", {
     hour: "2-digit",
     minute: "2-digit",
   });
-  const metaRows: Array<[string, string]> = [
-    ["DATA / HORA:", `${dateStr} às ${timeStr}`],
-    ["IMPRESSORA:", data.printerName],
-    ["CHAPA / USO:", `${data.plateW}×${data.plateD}mm · ${data.utilizationPct}%`],
-  ];
-  if (data.durationLabel) {
-    metaRows.push([
-      "PREVISÃO:",
-      `${data.durationLabel}${data.completionLabel ? ` (Fim ${data.completionLabel})` : ""}`,
-    ]);
-  }
-  if (data.sector?.trim()) metaRows.push(["SETOR DESTINO:", data.sector.trim().toUpperCase()]);
-  if (data.resin?.trim()) metaRows.push(["RESINA:", data.resin.trim()]);
-  if (data.operator?.trim()) metaRows.push(["OPERADOR:", data.operator.trim()]);
 
-  ctx.save();
-  ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 5]);
-  ctx.beginPath();
-  ctx.moveTo(pad, y);
-  ctx.lineTo(W - pad, y);
-  ctx.stroke();
-  ctx.restore();
-  y += 14;
+  // Direita primeiro: metadados essenciais (Resina · Data/Hora · Mesa) + selo branco "FIM HH:MM"
+  let rightCursor = totalW - pad - 14;
 
-  for (const [k, v] of metaRows) {
+  const metaRightParts: string[] = [];
+  if (data.resin?.trim()) metaRightParts.push(data.resin.trim().toUpperCase());
+  metaRightParts.push(`${dateStr} ${timeStr}`);
+  metaRightParts.push(`${plateBadge} · ${data.totalPieces} PC`);
+  const metaRightText = metaRightParts.join("  ·  ");
+
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "900 23px Arial, Helvetica, sans-serif";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  const metaRightMaxW = Math.floor(totalW * 0.42);
+  const metaMeasured = Math.min(metaRightMaxW, ctx.measureText(metaRightText).width);
+  ctx.fillText(metaRightText, rightCursor, pad + 38, metaRightMaxW);
+  rightCursor -= metaMeasured + 16;
+
+  // Selo branco de alto contraste exclusivo para o HORÁRIO DE FIM (só o horário!)
+  if (data.completionLabel) {
+    const fimText = `FIM ${data.completionLabel}`;
+    ctx.font = "900 26px Arial, Helvetica, sans-serif";
+    const fimW = Math.min(196, Math.ceil(ctx.measureText(fimText).width) + 24);
+    const fimH = 46;
+    const fimX = rightCursor - fimW;
+    const fimY = pad + Math.floor((headerH - fimH) / 2);
+    ctx.fillStyle = "#ffffff";
+    drawRoundedRect(ctx, fimX, fimY, fimW, fimH, 8);
+    ctx.fill();
     ctx.fillStyle = "#000000";
-    ctx.font = "700 20px Arial, Helvetica, sans-serif";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillText(k, pad, y);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(fimText, fimX + fimW / 2, fimY + fimH / 2 + 1, fimW - 10);
+    rightCursor = fimX - 14;
+  }
 
-    ctx.font = "900 20px Arial, Helvetica, sans-serif";
-    ctx.textAlign = "right";
-    const maxValW = innerW - 185;
-    const vLines = wrapLines(ctx, v, maxValW);
-    for (let li = 0; li < vLines.length; li++) {
-      ctx.fillText(vLines[li], W - pad, y + li * 26);
+  // Esquerda: NOME DA IMPRESSORA EM DESTAQUE GIGANTE (nunca encosta no bloco direito!)
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = "900 38px Arial, Helvetica, sans-serif";
+  const printerTitle = data.printerName.toUpperCase();
+  const printerMaxW = Math.max(160, rightCursor - (pad + 16));
+  ctx.fillText(printerTitle, pad + 16, pad + 38, printerMaxW);
+
+  // ============================================================================
+  // ZONA 1 (ESQUERDA): DESENHO REAL DA MESA DEITADO COM NOMES GIGANTES!
+  // ============================================================================
+  const mapX = pad;
+  if (data.placed && data.displayLabelById && data.mapNumberById) {
+    drawMonochromePlateMapOnCtx(ctx, {
+      x: mapX,
+      y: bodyY,
+      width: mapColW,
+      height: bodyH,
+      plateW: data.plateW,
+      plateD: data.plateD,
+      margin: data.margin ?? 1.5,
+      placed: data.placed,
+      displayLabelById: data.displayLabelById,
+      mapNumberById: data.mapNumberById,
+      rotateVertical: false, // Sempre deitada (horizontal natural!) na comanda deitada!
+    });
+  } else if (data.mapImageDataUrl) {
+    const mapImg = await loadImage(data.mapImageDataUrl);
+    if (mapImg) {
+      ctx.drawImage(mapImg, mapX, bodyY, mapColW, bodyH);
     }
-    y += Math.max(1, vLines.length) * 26 + 4;
   }
 
-  y += 6;
-  ctx.save();
+  // Divisória vertical limpa
+  const div1X = mapX + mapColW + Math.floor(gap / 2);
   ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 5]);
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.moveTo(pad, y);
-  ctx.lineTo(W - pad, y);
+  ctx.moveTo(div1X, bodyY);
+  ctx.lineTo(div1X, H - pad);
   ctx.stroke();
-  ctx.restore();
-  y += 14;
 
-  // Observação
+  // ============================================================================
+  // ZONA 2 (MEIO): LISTA RESUMIDA DE PACIENTES EM FONTE BEM GRANDE!
+  // ============================================================================
+  const patStartX = mapX + mapColW + gap;
+  ctx.fillStyle = "#000000";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.font = "900 21px Arial, Helvetica, sans-serif";
+  ctx.fillText(
+    `PACIENTES (${data.patientGroups.length})`,
+    patStartX,
+    bodyY
+  );
   if (data.notes?.trim()) {
-    ctx.font = "700 20px Arial, Helvetica, sans-serif";
-    const obsLines = wrapLines(ctx, `OBS: ${data.notes.trim()}`, innerW - 24);
-    const boxH = obsLines.length * 26 + 18;
+    ctx.textAlign = "right";
+    ctx.font = "900 18px Arial, Helvetica, sans-serif";
+    ctx.fillText(
+      `OBS: ${data.notes.trim().slice(0, 26)}`,
+      patStartX + patientsTotalW,
+      bodyY + 2
+    );
+  }
+  ctx.fillRect(patStartX, bodyY + 26, patientsTotalW, 3);
+
+  const listTopY = bodyY + 34;
+
+  data.patientGroups.forEach((grp, idx) => {
+    const colIdx = Math.floor(idx / maxRowsPerCol);
+    const rowIdx = idx % maxRowsPerCol;
+    const cx = patStartX + colIdx * (patColW + 14);
+    const cy = listTopY + rowIdx * rowH;
+    const midY = cy + Math.floor(rowH / 2);
+
+    // Checkbox nítido 24×24
     ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 2.5;
-    drawRoundedRect(ctx, pad, y, innerW, boxH, 8);
-    ctx.stroke();
+    ctx.lineWidth = 2.8;
+    ctx.strokeRect(cx, midY - 12, 24, 24);
+
+    // Números no mapa (#1,2)
+    const nums = grp.pieces.map((p) => p.mapNumber).join(",");
+    const numLabel = nums.length <= 5 ? `#${nums}` : `#${grp.pieces[0].mapNumber}+`;
     ctx.fillStyle = "#000000";
+    ctx.font = "900 21px Consolas, monospace";
     ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(numLabel, cx + 32, midY, 64);
+
+    // Selo preto compacto com quantidade (ex.: "×3" ou "1")
+    const qtyText = grp.count > 1 ? `×${grp.count}` : "1";
+    const qtyW = 46;
+    const qtyH = 30;
+    const qtyX = cx + patColW - qtyW;
+    ctx.fillStyle = "#000000";
+    drawRoundedRect(ctx, qtyX, midY - Math.floor(qtyH / 2), qtyW, qtyH, 6);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "900 21px Arial, Helvetica, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(qtyText, qtyX + qtyW / 2, midY + 1);
+
+    // NOME DO PACIENTE EM FONTE GIGANTE (26–29px NEGRITO, resumido sem esmagar letras!)
+    const nameX = cx + 102;
+    const nameMaxW = qtyX - nameX - 8;
+    ctx.fillStyle = "#000000";
+    ctx.font = `900 ${patFontPx}px Arial, Helvetica, sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(compactPatientDisplayName(grp.patient), nameX, midY + 1, Math.max(100, nameMaxW));
+
+    // Linha pontilhada sutil separando pacientes
+    ctx.save();
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + rowH - 2);
+    ctx.lineTo(cx + patColW, cy + rowH - 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+
+  // Divisória vertical para coluna direita
+  const div2X = patStartX + patientsTotalW + Math.floor(gap / 2);
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(div2X, bodyY);
+  ctx.lineTo(div2X, H - pad);
+  ctx.stroke();
+
+  // ============================================================================
+  // ZONA 3 (DIREITA): QR CODE HONEYWELL GRANDE + CHECKLIST CURTO
+  // ============================================================================
+  const rightX = patStartX + patientsTotalW + gap;
+  let ry = bodyY;
+
+  if (data.includeQrCode !== false) {
+    const qrSize = 212;
+    const qrUrl = data.qrTargetUrl || "https://odontoprint.app/fila";
+    drawCrispQrCode(ctx, qrUrl, rightX + Math.floor((rightColW - qrSize) / 2), ry, qrSize);
+    ry += qrSize + 4;
+
+    ctx.fillStyle = "#000000";
+    ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    obsLines.forEach((ln, idx) => ctx.fillText(ln, pad + 12, y + 10 + idx * 26));
-    y += boxH + 14;
+    ctx.font = "900 15px Arial, Helvetica, sans-serif";
+    ctx.fillText(
+      data.hasLinkedBatch ? "BIPE: FILA→RESINA→FIM" : "BIPE P/ ABRIR SISTEMA",
+      rightX + rightColW / 2,
+      ry,
+      rightColW
+    );
+    ry += 22;
+
+    ctx.save();
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(rightX, ry);
+    ctx.lineTo(rightX + rightColW, ry);
+    ctx.stroke();
+    ctx.restore();
+    ry += 10;
   }
 
-  // 4. Seção Pacientes e Trabalhos
+  // Checklist curto e legível (4 itens grandes)
+  const shortChecks = ["Retirado", "Lavagem", "Cura UV", "CQ OK"];
+  ctx.font = "900 24px Arial, Helvetica, sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  for (const label of shortChecks) {
+    if (ry + 36 > H - pad) break;
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 2.6;
+    ctx.strokeRect(rightX + 8, ry + 4, 24, 24);
+    ctx.fillStyle = "#000000";
+    ctx.fillText(label, rightX + 42, ry + 17);
+    ry += 40;
+  }
+
+  // Operador discreto no cantinho se preenchido
+  if (data.operator?.trim() && ry + 22 <= H - pad) {
+    ctx.font = "700 16px Arial, Helvetica, sans-serif";
+    ctx.fillText(`OP: ${data.operator.trim().slice(0, 16)}`, rightX + 8, ry + 10);
+  }
+
+  return canvas;
+}
+
+/**
+ * Renderiza a comanda resumida no modo "EM PÉ" (portrait 576 dots de largura — opção secundária).
+ */
+async function renderPortraitCompactCanvas(data: ThermalReceiptData): Promise<HTMLCanvasElement> {
+  const W = THERMAL_DOTS_WIDTH;
+  const pad = 10;
+  const innerW = W - pad * 2;
+
+  const estMapH = Math.round((innerW * data.plateD) / Math.max(1, data.plateW)) + 44;
+  const estH = Math.max(900, 480 + data.patientGroups.length * 44 + estMapH);
+
+  const temp = document.createElement("canvas");
+  temp.width = W;
+  temp.height = estH;
+  const ctx = temp.getContext("2d")!;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, W, estH);
+
+  let y = 8;
+
+  // Cabeçalho: NOME DA IMPRESSORA (sem logo gigante!)
+  const plateBadge =
+    data.totalPlates > 1
+      ? `MESA ${data.plateIndex + 1}/${data.totalPlates}`
+      : `MESA ${data.plateIndex + 1}`;
+  ctx.fillStyle = "#000000";
+  drawRoundedRect(ctx, pad, y, innerW, 66, 10);
+  ctx.fill();
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.font = "900 32px Arial, Helvetica, sans-serif";
+  ctx.fillText(data.printerName.toUpperCase(), pad + 14, y + 34, innerW - 140);
+  ctx.textAlign = "right";
+  ctx.font = "900 20px Arial, Helvetica, sans-serif";
+  ctx.fillText(`${plateBadge} · ${data.totalPieces}pc`, W - pad - 14, y + 34);
+  y += 76;
+
+  // Linha compacta: FIM + Data/Hora + Resina
+  const dateStr = data.printedAt.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+  const timeStr = data.printedAt.toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   ctx.fillStyle = "#000000";
   ctx.font = "900 22px Arial, Helvetica, sans-serif";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
-  ctx.fillText("PACIENTES E TRABALHOS", pad, y);
+  ctx.fillText(data.completionLabel ? `FIM: ${data.completionLabel}` : `${dateStr} ${timeStr}`, pad, y);
   ctx.textAlign = "right";
-  ctx.fillText(`${data.totalPieces} PC`, W - pad, y);
+  ctx.fillText(data.completionLabel ? `${dateStr} ${timeStr}` : "", W - pad, y);
   y += 30;
-  ctx.fillRect(pad, y, innerW, 4);
-  y += 14;
 
+  if (data.resin?.trim() || data.operator?.trim()) {
+    ctx.font = "800 20px Arial, Helvetica, sans-serif";
+    ctx.textAlign = "left";
+    const line = [
+      data.resin?.trim() ? `RESINA: ${data.resin.trim()}` : null,
+      data.operator?.trim() ? `OP: ${data.operator.trim()}` : null,
+    ]
+      .filter(Boolean)
+      .join("  ·  ");
+    ctx.fillText(line, pad, y, innerW);
+    y += 28;
+  }
+
+  if (data.notes?.trim()) {
+    ctx.font = "900 19px Arial, Helvetica, sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(`OBS: ${data.notes.trim()}`, pad, y, innerW);
+    y += 28;
+  }
+
+  ctx.fillRect(pad, y, innerW, 3);
+  y += 10;
+
+  // Pacientes em fonte grande (25px bold!)
   for (const grp of data.patientGroups) {
-    const cardPad = 12;
-    const badgeFont = "900 17px Arial, Helvetica, sans-serif";
-    ctx.font = badgeFont;
-    const badgeText = grp.workCountLabel;
-    const badgeW = Math.max(126, ctx.measureText(badgeText).width + 20);
-    const badgeH = 30;
-
-    ctx.font = "900 22px Arial, Helvetica, sans-serif";
-    const nameMaxW = innerW - cardPad * 2 - badgeW - 10;
-    const nameLines = wrapLines(ctx, `PACIENTE: ${grp.patient}`, nameMaxW);
-
-    const metaBits: string[] = [];
-    if (grp.orderCodes.length > 0) metaBits.push(`OS ${grp.orderCodes.join(", ")}`);
-    if (grp.clinics.length > 0) metaBits.push(grp.clinics.join(" / "));
-    const metaLine = metaBits.join(" · ");
-
-    const headerH = Math.max(badgeH, nameLines.length * 26);
-    const metaH = metaLine ? 28 : 0;
-    const pieceRowsH = grp.pieces.length * 30;
-    const cardH = cardPad + headerH + metaH + 8 + pieceRowsH + cardPad;
-
     ctx.strokeStyle = "#000000";
     ctx.lineWidth = 2.5;
-    drawRoundedRect(ctx, pad, y, innerW, cardH, 10);
-    ctx.stroke();
+    ctx.strokeRect(pad, y + 6, 22, 22);
 
+    const nums = grp.pieces.map((p) => p.mapNumber).join(",");
     ctx.fillStyle = "#000000";
-    ctx.font = "900 22px Arial, Helvetica, sans-serif";
+    ctx.font = "900 20px Consolas, monospace";
     ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    nameLines.forEach((ln, idx) => ctx.fillText(ln, pad + cardPad, y + cardPad + idx * 26));
+    ctx.textBaseline = "middle";
+    ctx.fillText(`#${nums}`, pad + 30, y + 18);
 
-    const bx = W - pad - cardPad - badgeW;
-    const by = y + cardPad;
+    const qtyW = 46;
+    const qtyX = W - pad - qtyW;
     ctx.fillStyle = "#000000";
-    drawRoundedRect(ctx, bx, by, badgeW, badgeH, 6);
+    drawRoundedRect(ctx, qtyX, y + 3, qtyW, 28, 6);
     ctx.fill();
     ctx.fillStyle = "#ffffff";
-    ctx.font = badgeFont;
+    ctx.font = "900 20px Arial, Helvetica, sans-serif";
     ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(badgeText, bx + badgeW / 2, by + badgeH / 2 + 1);
+    ctx.fillText(grp.count > 1 ? `×${grp.count}` : "1", qtyX + qtyW / 2, y + 18);
 
-    let cy = y + cardPad + headerH + 4;
-    if (metaLine) {
-      ctx.fillStyle = "#000000";
-      ctx.font = "700 17px Arial, Helvetica, sans-serif";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(metaLine.slice(0, 44), pad + cardPad, cy);
-      cy += 22;
-      ctx.save();
-      ctx.strokeStyle = "#000000";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([3, 4]);
-      ctx.beginPath();
-      ctx.moveTo(pad + cardPad, cy);
-      ctx.lineTo(W - pad - cardPad, cy);
-      ctx.stroke();
-      ctx.restore();
-      cy += 6;
-    }
-
-    for (const pc of grp.pieces) {
-      ctx.strokeStyle = "#000000";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(pad + cardPad, cy + 4, 18, 18);
-
-      const detail = [pc.teeth ? `Dentes ${pc.teeth}` : null, pc.arch, pc.workTypeLabel]
-        .filter(Boolean)
-        .join(" · ");
-      ctx.fillStyle = "#000000";
-      ctx.font = "900 19px Consolas, monospace";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(`#${pc.mapNumber}`, pad + cardPad + 26, cy + 2);
-
-      ctx.font = "700 19px Arial, Helvetica, sans-serif";
-      ctx.fillText(detail.slice(0, 26), pad + cardPad + 68, cy + 2);
-
-      ctx.font = "700 16px Consolas, monospace";
-      ctx.textAlign = "right";
-      ctx.fillText(`${pc.placedW}×${pc.placedD}`, W - pad - cardPad, cy + 4);
-      cy += 30;
-    }
-
-    y += cardH + 12;
+    const nameX = pad + 104;
+    ctx.fillStyle = "#000000";
+    ctx.font = "900 26px Arial, Helvetica, sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      compactPatientDisplayName(grp.patient),
+      nameX,
+      y + 18,
+      Math.max(100, qtyX - nameX - 10)
+    );
+    y += 42;
   }
 
-  // 5. Desenho Real da Mesa em P&B 203 dpi
-  if (mapImg && mapImg.width > 0 && mapImg.height > 0) {
-    ctx.fillStyle = "#000000";
-    ctx.font = "900 22px Arial, Helvetica, sans-serif";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillText("DESENHO REAL DA MESA", pad, y);
-    ctx.textAlign = "right";
-    ctx.font = "700 18px Arial, Helvetica, sans-serif";
-    ctx.fillText(data.mapRotatedVertical ? "VERTICAL" : "HORIZONTAL", W - pad, y + 3);
-    y += 30;
-    ctx.fillRect(pad, y, innerW, 4);
-    y += 12;
+  y += 6;
 
-    const mapDrawW = innerW - 12;
-    const mapDrawH = Math.round((mapImg.height / mapImg.width) * mapDrawW);
+  // Desenho da mesa horizontal
+  if (data.placed && data.displayLabelById && data.mapNumberById) {
+    const mapH = Math.max(240, Math.round((innerW * data.plateD) / Math.max(1, data.plateW)) + 40);
+    drawMonochromePlateMapOnCtx(ctx, {
+      x: pad,
+      y,
+      width: innerW,
+      height: mapH,
+      plateW: data.plateW,
+      plateD: data.plateD,
+      margin: data.margin ?? 1.5,
+      placed: data.placed,
+      displayLabelById: data.displayLabelById,
+      mapNumberById: data.mapNumberById,
+      rotateVertical: false,
+    });
+    y += mapH + 10;
+  }
+
+  // Rodapé compacto: checklist à esquerda + QR Code grande à direita
+  ctx.save();
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.beginPath();
+  ctx.moveTo(pad, y);
+  ctx.lineTo(W - pad, y);
+  ctx.stroke();
+  ctx.restore();
+  y += 12;
+
+  const qrSize = data.includeQrCode !== false ? 188 : 0;
+  if (qrSize > 0) {
+    drawCrispQrCode(
+      ctx,
+      data.qrTargetUrl || "https://odontoprint.app/fila",
+      W - pad - qrSize,
+      y,
+      qrSize
+    );
+  }
+
+  const checks = ["Retirado", "Lavagem", "Cura UV", "CQ OK"];
+  ctx.font = "900 22px Arial, Helvetica, sans-serif";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  checks.forEach((lbl, idx) => {
+    const cy = y + 8 + idx * 36;
     ctx.strokeStyle = "#000000";
     ctx.lineWidth = 2.5;
-    drawRoundedRect(ctx, pad, y, innerW, mapDrawH + 12, 8);
-    ctx.stroke();
-    ctx.drawImage(mapImg, pad + 6, y + 6, mapDrawW, mapDrawH);
-    y += mapDrawH + 26;
-  }
-
-  // 6. Checklist pós-processamento
-  ctx.save();
-  ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 5]);
-  ctx.beginPath();
-  ctx.moveTo(pad, y);
-  ctx.lineTo(W - pad, y);
-  ctx.stroke();
-  ctx.restore();
-  y += 16;
-
-  const checks: Array<[string, string]> = [
-    ["Retirado da chapa", "Lavagem IPA"],
-    ["Pós-cura UV", "Conferido CQ"],
-  ];
-  ctx.font = "800 19px Arial, Helvetica, sans-serif";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "top";
-  for (const [leftTxt, rightTxt] of checks) {
-    ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(pad, y + 2, 18, 18);
+    ctx.strokeRect(pad, cy + 2, 22, 22);
     ctx.fillStyle = "#000000";
-    ctx.fillText(leftTxt, pad + 26, y);
+    ctx.fillText(lbl, pad + 32, cy + 14);
+  });
 
-    const rx = pad + innerW / 2 + 8;
-    ctx.strokeRect(rx, y + 2, 18, 18);
-    ctx.fillText(rightTxt, rx + 26, y);
-    y += 32;
-  }
-
-  // 7. Assinatura
-  y += 14;
-  ctx.font = "700 19px Arial, Helvetica, sans-serif";
-  ctx.fillStyle = "#000000";
-  ctx.fillText("Recebido por: __________________________", pad, y);
-  y += 34;
-  ctx.fillText("Hora entrega: __________________________", pad, y);
-  y += 40;
-
-  // 8. Rodapé com QR Code ISO/IEC 18004 grande (192 dots = 24 mm) e zona de silêncio oficial!
-  if (data.includeQrCode !== false) {
-    ctx.save();
-    ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 2;
-    ctx.setLineDash([6, 5]);
-    ctx.beginPath();
-    ctx.moveTo(pad, y);
-    ctx.lineTo(W - pad, y);
-    ctx.stroke();
-    ctx.restore();
-    y += 14;
-
-    const qrUrl = data.qrTargetUrl || "https://odontoprint.app/fila";
-    const qrSize = 192;
-    drawCrispQrCode(ctx, qrUrl, W - pad - qrSize, y, qrSize);
-
-    let shortHost = "odontoprint";
-    try {
-      shortHost = new URL(qrUrl).host;
-    } catch {
-      shortHost = qrUrl.replace(/^https?:\/\//i, "").split("/")[0] || "odontoprint";
-    }
-
-    ctx.fillStyle = "#000000";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.font = "900 22px Arial, Helvetica, sans-serif";
+  if (qrSize > 0) {
+    ctx.font = "800 15px Arial, Helvetica, sans-serif";
     ctx.fillText(
-      data.batchNumber ? `ODONTOPRINT #${data.batchNumber}` : "ODONTOPRINT",
+      data.hasLinkedBatch ? "Bipe: Fila→Resina→Fim" : "Bipe p/ abrir sistema",
       pad,
-      y + 16
+      y + 166
     );
-    ctx.font = "700 17px Arial, Helvetica, sans-serif";
-    if (data.hasLinkedBatch) {
-      ctx.fillText("Bipe c/ leitor ou celular:", pad, y + 50);
-      ctx.fillText("1º Fila · 2º Resina", pad, y + 74);
-      ctx.fillText("3º Finaliza impressão", pad, y + 98);
-    } else {
-      ctx.fillText("Aponte a câmera", pad, y + 54);
-      ctx.fillText("para abrir o sistema", pad, y + 78);
-    }
-    ctx.font = "700 15px Consolas, monospace";
-    ctx.fillText(shortHost.slice(0, 26), pad, y + 128);
-    ctx.font = "700 16px Consolas, monospace";
-    ctx.fillText(`${dateStr} · ${timeStr}`, pad, y + 154);
-    y += qrSize + 18;
   }
 
-  // 9. Linha final de destaque
-  ctx.save();
-  ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 5]);
-  ctx.beginPath();
-  ctx.moveTo(pad, y);
-  ctx.lineTo(W - pad, y);
-  ctx.stroke();
-  ctx.restore();
-  y += 14;
-  ctx.fillStyle = "#000000";
-  ctx.font = "800 17px Arial, Helvetica, sans-serif";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "top";
-  ctx.fillText("ODONTOPRINT · DESTAQUE AQUI", W / 2, y);
-  y += 38;
+  y += Math.max(qrSize, 160) + 16;
 
-  const finalH = Math.min(maxTempH, Math.max(120, Math.ceil(y)));
-  const finalCanvas = document.createElement("canvas");
-  finalCanvas.width = W;
-  finalCanvas.height = finalH;
-  const fctx = finalCanvas.getContext("2d")!;
-  fctx.fillStyle = "#ffffff";
-  fctx.fillRect(0, 0, W, finalH);
-  fctx.drawImage(temp, 0, 0, W, finalH, 0, 0, W, finalH);
-  return finalCanvas;
+  const finalH = Math.min(estH, Math.max(200, Math.ceil(y)));
+  const out = document.createElement("canvas");
+  out.width = W;
+  out.height = finalH;
+  const octx = out.getContext("2d")!;
+  octx.fillStyle = "#ffffff";
+  octx.fillRect(0, 0, W, finalH);
+  octx.drawImage(temp, 0, 0, W, finalH, 0, 0, W, finalH);
+  return out;
 }
 
 /**
- * Lê exatamente 1 byte de resposta da porta serial com timeout seguro
- * (usado para o handshake síncrono `GS r 1` = 1D 72 01 e consulta de modo `1D F9 43 00`).
+ * Gera os dois canvases sincronizados da comanda:
+ * - `previewCanvas`: exatamente na orientação de leitura (horizontal "deitada" na prévia!)
+ * - `printCanvas`: sempre com `width === 576` (pronto para a cabeça térmica da Bematech MP-4200 TH;
+ *   no modo deitada é girado 90° para sair deitado ao longo da bobina economizando papel!).
  */
+export async function renderThermalReceiptCanvases(data: ThermalReceiptData): Promise<{
+  previewCanvas: HTMLCanvasElement;
+  printCanvas: HTMLCanvasElement;
+}> {
+  const isLandscape = (data.ticketOrientation ?? "landscape") === "landscape";
+  if (isLandscape) {
+    const previewCanvas = await renderLandscapeCardCanvas(data);
+    const printCanvas = rotateCanvas90CW(previewCanvas);
+    return { previewCanvas, printCanvas };
+  }
+  const canvas = await renderPortraitCompactCanvas(data);
+  return { previewCanvas: canvas, printCanvas: canvas };
+}
+
+/** Compatibilidade: retorna diretamente o canvas pronto p/ impressão (width = 576 dots). */
+export async function renderThermalReceiptCanvas(
+  data: ThermalReceiptData
+): Promise<HTMLCanvasElement> {
+  const { printCanvas } = await renderThermalReceiptCanvases(data);
+  return printCanvas;
+}
+
 class SerialReplyReader {
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private queue: number[] = [];
@@ -647,7 +749,7 @@ class SerialReplyReader {
         }
       }
     } catch {
-      // cancelamento esperado no encerramento
+      //
     }
   }
 
@@ -700,10 +802,6 @@ class SerialReplyReader {
   }
 }
 
-/**
- * Transmite a comanda renderizada em 576 dots para a porta serial aberta usando
- * controle de fluxo síncrono (`GS r 1` ACK a cada faixa de 24 linhas — ZERO overflow!).
- */
 async function sendCanvasToSerialPort(
   port: WebSerialPort,
   canvas: HTMLCanvasElement,
@@ -728,7 +826,7 @@ async function sendCanvasToSerialPort(
   });
 
   const replyReader = new SerialReplyReader(port.readable);
-  const GS_R_1 = new Uint8Array([0x1d, 0x72, 0x01]); // Status síncrono ESC/POS
+  const GS_R_1 = new Uint8Array([0x1d, 0x72, 0x01]);
 
   try {
     const writable = port.writable;
@@ -746,36 +844,30 @@ async function sendCanvasToSerialPort(
     };
 
     try {
-      // 1. Consulta silenciosa do modo atual da Bematech (1D F9 43 00 -> 0x00=ESC/BEMA, 0x01=ESC/POS)
       const info = port.getInfo();
       if (info.usbVendorId === 0x0b1b || info.usbVendorId === undefined) {
         replyReader.clearPending();
         await writer.write(new Uint8Array([0x1d, 0xf9, 0x43, 0x00]));
         const modeByte = await replyReader.readByte(220);
         if (modeByte === 0x00) {
-          // Só troca para ESC/POS se ela responder explicitamente 0x00 (ESC/BEMA)!
           await writer.write(new Uint8Array([0x1d, 0xf9, 0x35, 0x01]));
           await new Promise((r) => setTimeout(r, 180));
         }
       }
 
-      // 2. Inicializa impressora (ESC @) e sincroniza com GS r 1
       const hasSyncAck = await writeAndSync(init, 400);
       if (!hasSyncAck) {
         await new Promise((r) => setTimeout(r, 60));
       }
 
-      // 3. Envia cada faixa de 24 linhas (1.736 bytes < 4 KB) aguardando confirmação real da cabeça térmica!
       const totalBands = bands.length;
       for (let i = 0; i < totalBands; i++) {
         if (hasSyncAck) {
           const ok = await writeAndSync(bands[i], 1200);
           if (!ok) {
-            // Fallback de segurança caso a impressora demore para responder
             await new Promise((r) => setTimeout(r, 90));
           }
         } else {
-          // Impressora sem resposta GS r 1: pacing conservador (24 linhas em ~110ms)
           const pkt = bands[i];
           for (let off = 0; off < pkt.byteLength; off += 256) {
             await writer.write(pkt.subarray(off, Math.min(pkt.byteLength, off + 256)));
@@ -785,7 +877,6 @@ async function sendCanvasToSerialPort(
         onProgress?.(Math.round(((i + 1) / totalBands) * 95));
       }
 
-      // 4. Avança papel (~22 mm) + guilhotina + aguarda GS r 1 final ANTES de fechar a porta!
       if (hasSyncAck) {
         await writeAndSync(footer, 2000);
         await new Promise((r) => setTimeout(r, 250));
@@ -807,10 +898,6 @@ async function sendCanvasToSerialPort(
   }
 }
 
-/**
- * Conecta direto na Bematech MP-4200 TH via Web Serial USB (ex.: COM3 — VID 0x0B1B),
- * envia a comanda gráfica em 203 dpi com sincronismo anti-overflow e aciona a guilhotina!
- */
 export async function printDirectToBematechUsb(
   data: ThermalReceiptData,
   options?: { forceSelectPort?: boolean; onProgress?: (pct: number) => void }
@@ -847,14 +934,13 @@ export async function printDirectToBematechUsb(
     }
   }
 
-  const canvas = await renderThermalReceiptCanvas(data);
-  await sendCanvasToSerialPort(port, canvas, options?.onProgress);
+  const { printCanvas } = await renderThermalReceiptCanvases(data);
+  await sendCanvasToSerialPort(port, printCanvas, options?.onProgress);
 
   const info = port.getInfo();
   return { vendorId: info.usbVendorId, productId: info.usbProductId };
 }
 
-/** Permite escolher manualmente qualquer porta COM caso a impressora use conversor USB genérico. */
 export async function pickAnySerialPortAndPrint(
   data: ThermalReceiptData,
   onProgress?: (pct: number) => void
@@ -865,6 +951,6 @@ export async function pickAnySerialPortAndPrint(
     throw new Error("Use Google Chrome ou Microsoft Edge para impressão USB direta.");
   }
   const port = await nav.serial.requestPort();
-  const canvas = await renderThermalReceiptCanvas(data);
-  await sendCanvasToSerialPort(port, canvas, onProgress);
+  const { printCanvas } = await renderThermalReceiptCanvases(data);
+  await sendCanvasToSerialPort(port, printCanvas, onProgress);
 }

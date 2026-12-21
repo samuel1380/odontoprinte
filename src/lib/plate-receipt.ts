@@ -1,12 +1,12 @@
 /**
- * Gerador de Comanda / Ficha de Mesa otimizada para impressora térmica 80 mm
- * (Bematech MP-4200 TH — 203 dpi, largura útil 72 mm, guilhotina automática)
- * e também para folha A4.
+ * Gerador de Comanda Resumida para Bematech MP-4200 TH (80 mm, 203 dpi) e A4.
  *
- * Agrupa os modelos por paciente (ex.: "PACIENTE: JAMILE — 3 TRABALHOS"),
- * renderiza o desenho real da mesa em preto-e-branco de alto contraste
- * (com silhuetas exatas, numeração e nomes) e imprime via iframe isolado
- * sem popup blocker e sem interferir no tema escuro da aplicação.
+ * Foco total em economia de papel + legibilidade máxima à distância:
+ * - Sem logo gigante — destaque principal para o NOME DA IMPRESSORA.
+ * - Somente dados essenciais: Impressora, Fim previsto (só o horário), Data/Hora e Resina.
+ * - Pacientes agrupados com fonte bem grande (ex.: "1,2 JAMILE (2)") — fácil de ler mesmo sem óculos.
+ * - Desenho real da mesa em P&B de alto contraste com nomes grandes dentro das peças.
+ * - Checklist resumido (Retir., Lav., Cura, CQ) + QR Code ISO/IEC 18004 para o leitor Honeywell.
  */
 
 import type { PlacedItem } from "./plate-nesting";
@@ -53,6 +53,7 @@ export interface ThermalReceiptData {
   printerName: string;
   plateW: number;
   plateD: number;
+  margin?: number;
   plateIndex: number;
   totalPlates: number;
   utilizationPct: number;
@@ -66,8 +67,13 @@ export interface ThermalReceiptData {
   notes?: string;
   totalPieces: number;
   patientGroups: ReceiptPatientGroup[];
+  placed?: PlacedItem[];
+  displayLabelById?: Map<string, string>;
+  mapNumberById?: Map<string, number>;
   mapImageDataUrl: string | null;
   mapRotatedVertical: boolean;
+  /** "landscape" = comanda deitada na bobina 80mm (padrão!); "portrait" = comanda em pé */
+  ticketOrientation?: "landscape" | "portrait";
   paperFormat: "80mm" | "a4";
   includeQrCode?: boolean;
   qrTargetUrl?: string;
@@ -91,6 +97,44 @@ function normalizePatientKey(raw: string): string {
     .replace(/\s+/g, " ")
     .trim()
     .toUpperCase();
+}
+
+/**
+ * Extrai nome curto bem legível para caber em fonte GIGANTE dentro das arcadas no desenho da mesa.
+ * Ex.: "TELMA · 16-26" -> "TELMA"; "MARIA LUCIENE · 21" -> "MARIA L."
+ */
+export function shortMapLabel(rawTag: string): string {
+  const beforeDot = rawTag.split(/[·•]/)[0].trim();
+  const clean = (beforeDot || rawTag).trim().toUpperCase();
+  const parts = clean.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2 && clean.length > 10) {
+    const first = parts[0];
+    const second = parts[1];
+    if (first.length >= 7) return first.slice(0, 10);
+    return `${first} ${second[0]}.`.slice(0, 10);
+  }
+  return clean.slice(0, 10);
+}
+
+const NAME_CONNECTORS = new Set(["DE", "DA", "DO", "DOS", "DAS", "E"]);
+
+/**
+ * Resume nomes muito compridos para a lista da comanda térmica (sem esmagar letras horizontalmente!),
+ * mantendo 1º + 2º nome relevantes em fonte gigante fácil de ler à distância.
+ * Ex.: "MARIA LUCIENE GOMES DE SOUSA SILVA" -> "MARIA LUCIENE"
+ *      "NEIDIMAR DE ALMEIDA SILVA" -> "NEIDIMAR ALMEIDA"
+ */
+export function compactPatientDisplayName(raw: string): string {
+  const clean = raw.replace(/\s+/g, " ").trim().toUpperCase();
+  if (clean.length <= 16) return clean;
+  const parts = clean.split(" ").filter(Boolean);
+  if (parts.length <= 1) return clean.slice(0, 17);
+  const first = parts[0];
+  const rest = parts.slice(1).filter((p) => !NAME_CONNECTORS.has(p));
+  const second = rest[0] || parts[1];
+  const combined = `${first} ${second}`;
+  if (combined.length <= 18) return combined;
+  return `${first} ${second.slice(0, Math.max(1, 16 - first.length))}.`;
 }
 
 /**
@@ -161,118 +205,85 @@ export function groupPlateItemsByPatient(
 }
 
 /**
- * Renderiza o mapa real da mesa em P&B de altíssimo contraste otimizado para cabeça térmica 203 dpi
- * (Bematech MP-4200 TH): silhuetas reais dos STLs com hachura limpa, contorno preto grosso e
- * etiquetas brancas com borda preta `#1 NOME` 100% legíveis no papel térmico!
+ * Desenha o mapa real da mesa diretamente em um retângulo `(ox, oy, boxW, boxH)` de um Canvas P&B
+ * em resolução nativa 203 dpi (sem reduzir depois!), garantindo nomes GIGANTES e super nítidos
+ * mesmo para pessoas com visão reduzida!
  */
-export function renderMonochromePlateMapDataUrl(params: {
-  plateW: number;
-  plateD: number;
-  margin: number;
-  placed: PlacedItem[];
-  displayLabelById: Map<string, string>;
-  mapNumberById: Map<string, number>;
-  rotateVertical?: boolean;
-}): string | null {
-  if (typeof document === "undefined") return null;
-  const { plateW, plateD, margin, placed, displayLabelById, mapNumberById } = params;
-  if (!(plateW > 0 && plateD > 0)) return null;
+export function drawMonochromePlateMapOnCtx(
+  ctx: CanvasRenderingContext2D,
+  params: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    plateW: number;
+    plateD: number;
+    margin: number;
+    placed: PlacedItem[];
+    displayLabelById: Map<string, string>;
+    mapNumberById: Map<string, number>;
+    rotateVertical?: boolean;
+  }
+) {
+  const { x, y, width, height, plateW, plateD, margin, placed, displayLabelById, mapNumberById } =
+    params;
+  if (!(plateW > 0 && plateD > 0 && width > 20 && height > 20)) return;
 
-  // Em bobina 80 mm (largura fixa 72 mm, altura livre), girar a chapa horizontal em 90° deixa o desenho ~2,5x maior!
   const rotate90 = Boolean(params.rotateVertical && plateW > plateD);
   const effW = rotate90 ? plateD : plateW;
   const effD = rotate90 ? plateW : plateD;
 
-  // 1152 px de largura = 2x supersampling dos 576 dots da Bematech MP-4200 TH (203 dpi) -> nitidez cirúrgica!
-  const canvasW = 1152;
-  const padLeft = 28;
-  const padRight = 28;
-  const padTop = 44;
-  const padBottom = 56;
-  const availW = canvasW - padLeft - padRight;
-  const scale = availW / effW;
+  const frontBarH = 26;
+  const pad = 6;
+  const availW = width - pad * 2;
+  const availH = height - pad * 2 - frontBarH - 6;
+  const scale = Math.min(availW / effW, availH / effD);
   const drawW = effW * scale;
   const drawH = effD * scale;
-  const canvasH = Math.ceil(padTop + drawH + padBottom);
+  const ox = x + (width - drawW) / 2;
+  const oy = y + pad + (availH - drawH) / 2;
 
-  const canvas = document.createElement("canvas");
-  canvas.width = canvasW;
-  canvas.height = canvasH;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  // Fundo branco puro (zero tinta térmica desperdiçada)
+  // Fundo branco limpo
   ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, canvasW, canvasH);
+  ctx.fillRect(x, y, width, height);
 
-  const ox = (canvasW - drawW) / 2;
-  const oy = padTop;
-
-  // Padrão de hachura diagonal P&B puro (evita cinza borrado na impressora térmica!)
+  // Padrão de hachura leve P&B puro (contraste alto sem escurecer atrás do nome!)
   const hatchCanvas = document.createElement("canvas");
-  hatchCanvas.width = 14;
-  hatchCanvas.height = 14;
+  hatchCanvas.width = 12;
+  hatchCanvas.height = 12;
   const hctx = hatchCanvas.getContext("2d");
   if (hctx) {
     hctx.fillStyle = "#ffffff";
-    hctx.fillRect(0, 0, 14, 14);
+    hctx.fillRect(0, 0, 12, 12);
     hctx.strokeStyle = "#000000";
-    hctx.lineWidth = 1.6;
+    hctx.lineWidth = 1.2;
     hctx.beginPath();
-    hctx.moveTo(-2, 14);
-    hctx.lineTo(14, -2);
-    hctx.moveTo(0, 16);
-    hctx.lineTo(16, 0);
+    hctx.moveTo(-2, 12);
+    hctx.lineTo(12, -2);
+    hctx.moveTo(0, 14);
+    hctx.lineTo(14, 0);
     hctx.stroke();
   }
   const hatchPattern = ctx.createPattern(hatchCanvas, "repeat");
 
-  // Converte coordenada da mesa original (mx, my) em pixels do canvas (respeitando rotação 90° se vertical)
-  // Quando rotate90=true: giramos 90° anti-horário para que a borda FRENTE (my = plateD) fique à DIREITA,
-  // ou 90° horário para FRENTE ficar à ESQUERDA — vamos manter padrão intuitivo:
-  // mx (0..plateW) vai de CIMA para BAIXO; my (0..plateD) vai da ESQUERDA (fundo) para DIREITA (frente)!
-  const toCanvasXY = (mx: number, my: number): { x: number; y: number } => {
+  const toCanvasXY = (mx: number, my: number): { cx: number; cy: number } => {
     if (!rotate90) {
-      return { x: ox + mx * scale, y: oy + my * scale };
+      return { cx: ox + mx * scale, cy: oy + my * scale };
     }
-    return { x: ox + my * scale, y: oy + (plateW - mx) * scale };
+    return { cx: ox + my * scale, cy: oy + (plateW - mx) * scale };
   };
 
-  // Grade sutil pontilhada a cada 25 mm (referência visual sem poluir)
-  ctx.save();
+  // Borda externa grossa da mesa
   ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 1;
-  ctx.setLineDash([2, 8]);
-  for (let gx = 25; gx < plateW; gx += 25) {
-    const a = toCanvasXY(gx, 0);
-    const b = toCanvasXY(gx, plateD);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-  }
-  for (let gy = 25; gy < plateD; gy += 25) {
-    const a = toCanvasXY(0, gy);
-    const b = toCanvasXY(plateW, gy);
-    ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
-  ctx.restore();
-
-  // Borda externa da chapa (preto sólido 4 px)
-  ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 4;
+  ctx.lineWidth = 3.5;
   ctx.strokeRect(ox, oy, drawW, drawH);
 
-  // Margem útil tracejada
+  // Margem útil tracejada discreta
   if (margin > 0) {
     ctx.save();
     ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 1.6;
-    ctx.setLineDash([8, 6]);
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([5, 5]);
     ctx.strokeRect(
       ox + margin * scale,
       oy + margin * scale,
@@ -282,51 +293,13 @@ export function renderMonochromePlateMapDataUrl(params: {
     ctx.restore();
   }
 
-  // Cota superior com dimensões da chapa
-  ctx.fillStyle = "#000000";
-  ctx.font = "bold 24px ui-monospace, SFMono-Regular, Menlo, monospace";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(
-    `CHAPA ${plateW} x ${plateD} mm${rotate90 ? " (VISTA VERTICAL)" : ""}`,
-    canvasW / 2,
-    22
-  );
-
-  // Indicador nítido de FRENTE da impressora
-  if (!rotate90) {
-    const barW = Math.min(340, drawW * 0.52);
-    const barH = 34;
-    const barX = ox + (drawW - barW) / 2;
-    const barY = oy + drawH + 8;
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(barX, barY, barW, barH);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "900 22px ui-sans-serif, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("▲ FRENTE DA IMPRESSORA ▲", barX + barW / 2, barY + barH / 2 + 1);
-  } else {
-    // Em vista vertical, a borda DIREITA é a FRENTE da impressora (my = plateD)
-    const barW = Math.min(460, drawW * 0.92);
-    const barH = 34;
-    const barX = ox + (drawW - barW) / 2;
-    const barY = oy + drawH + 10;
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(barX, barY, barW, barH);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "900 20px ui-sans-serif, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("LADO DIREITO = FRENTE DA IMPRESSORA ▶", barX + barW / 2, barY + barH / 2 + 1);
-  }
-
-  // Primeiro passo: desenha TODAS as silhuetas reais dos modelos (hachura + contorno preto grosso)
-  const labelPositions: Array<{ cx: number; cy: number; num: number; tag: string }> = [];
+  // Passo 1: desenha TODAS as silhuetas reais dos STLs
+  const labels: Array<{ cx: number; cy: number; num: number; shortName: string }> = [];
 
   for (const p of placed) {
     const num = mapNumberById.get(p.id) || 1;
     const rawTag = (displayLabelById.get(p.id) || p.label || `M${num}`).trim();
+    const shortName = shortMapLabel(rawTag);
     const pix = p.pix;
 
     let sumX = 0;
@@ -335,8 +308,6 @@ export function renderMonochromePlateMapDataUrl(params: {
 
     if (pix && pix.cells.length > 0) {
       const stepPx = pix.cell * scale;
-
-      // Preenchimento em hachura P&B limpa (zero cinza borrado!)
       ctx.fillStyle = hatchPattern || "#ffffff";
       for (let j = 0; j < pix.h; j++) {
         const row = j * pix.w;
@@ -358,24 +329,24 @@ export function renderMonochromePlateMapDataUrl(params: {
             ctx.fillRect(
               ox + (p.x + start * pix.cell) * scale,
               oy + (p.y + j * pix.cell) * scale,
-              runLen * stepPx + 0.6,
-              stepPx + 0.6
+              runLen * stepPx + 0.5,
+              stepPx + 0.5
             );
           } else {
             const topY = oy + (plateW - (p.x + i * pix.cell)) * scale;
             ctx.fillRect(
               ox + (p.y + j * pix.cell) * scale,
               topY,
-              stepPx + 0.6,
-              runLen * stepPx + 0.6
+              stepPx + 0.5,
+              runLen * stepPx + 0.5
             );
           }
         }
       }
 
-      // Contorno externo preto grosso para separar nitidamente cada arcada encaixada
+      // Contorno externo preto bem marcado
       ctx.fillStyle = "#000000";
-      const borderPx = Math.max(3.6, stepPx * 1.15);
+      const borderPx = Math.max(2.8, stepPx * 1.15);
       for (let j = 0; j < pix.h; j++) {
         const row = j * pix.w;
         for (let i = 0; i < pix.w; i++) {
@@ -391,20 +362,20 @@ export function renderMonochromePlateMapDataUrl(params: {
             !pix.cells[row + pix.w + i];
           if (!isEdge) continue;
           const pt = toCanvasXY(p.x + (i + 0.5) * pix.cell, p.y + (j + 0.5) * pix.cell);
-          ctx.fillRect(pt.x - borderPx / 2, pt.y - borderPx / 2, borderPx, borderPx);
+          ctx.fillRect(pt.cx - borderPx / 2, pt.cy - borderPx / 2, borderPx, borderPx);
         }
       }
     } else {
       const a = toCanvasXY(p.x, p.y);
       const b = toCanvasXY(p.x + p.placedW, p.y + p.placedD);
-      const rx = Math.min(a.x, b.x);
-      const ry = Math.min(a.y, b.y);
-      const rw = Math.abs(b.x - a.x);
-      const rh = Math.abs(b.y - a.y);
+      const rx = Math.min(a.cx, b.cx);
+      const ry = Math.min(a.cy, b.cy);
+      const rw = Math.abs(b.cx - a.cx);
+      const rh = Math.abs(b.cy - a.cy);
       ctx.fillStyle = hatchPattern || "#ffffff";
       ctx.fillRect(rx, ry, rw, rh);
       ctx.strokeStyle = "#000000";
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3;
       ctx.strokeRect(rx, ry, rw, rh);
       sumX = p.x + p.placedW * 0.5;
       sumY = p.y + p.placedD * 0.5;
@@ -414,36 +385,69 @@ export function renderMonochromePlateMapDataUrl(params: {
     const massX = cnt > 0 ? sumX / cnt : p.x + p.placedW * 0.5;
     const massY = cnt > 0 ? sumY / cnt : p.y + p.placedD * 0.5;
     const cPt = toCanvasXY(massX, massY);
-    labelPositions.push({ cx: cPt.x, cy: cPt.y, num, tag: rawTag });
+    labels.push({ cx: cPt.cx, cy: cPt.cy, num, shortName });
   }
 
-  // Segundo passo: desenha etiquetas P&B em alto contraste POR CIMA de todas as silhuetas
-  const fontSize = placed.length >= 10 ? 23 : 26;
-  ctx.font = `900 ${fontSize}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+  // Passo 2: etiquetas GRANDES P&B (fundo branco puro + borda preta grossa + fonte extragrande!)
+  const fontSize = Math.max(22, Math.min(30, Math.round(drawW / (placed.length >= 10 ? 28 : 23))));
+  ctx.font = `900 ${fontSize}px Arial, Helvetica, sans-serif`;
 
-  for (const lb of labelPositions) {
-    // Formato compacto ultra legível: "#1 RAYSSA" ou "#1 RAYSSA · 16"
-    const shortText = `#${lb.num} ${lb.tag}`.slice(0, 18);
-    const tw = ctx.measureText(shortText).width;
-    const padX = 14;
-    const pillW = Math.max(76, tw + padX * 2);
-    const pillH = fontSize + 16;
+  const pills = labels.map((lb) => {
+    const text = `${lb.num} ${lb.shortName}`;
+    const tw = ctx.measureText(text).width;
+    const pillPadX = 10;
+    const pillW = Math.min(drawW - 10, Math.max(66, tw + pillPadX * 2));
+    const pillH = fontSize + 12;
+    const cx = Math.max(ox + pillW / 2 + 4, Math.min(ox + drawW - pillW / 2 - 4, lb.cx));
+    const cy = Math.max(oy + pillH / 2 + 4, Math.min(oy + drawH - pillH / 2 - 4, lb.cy));
+    return { text, pillW, pillH, cx, cy, origX: cx, origY: cy };
+  });
 
-    const clampedX = Math.max(ox + pillW / 2 + 6, Math.min(ox + drawW - pillW / 2 - 6, lb.cx));
-    const clampedY = Math.max(oy + pillH / 2 + 6, Math.min(oy + drawH - pillH / 2 - 6, lb.cy));
-    const px = clampedX - pillW / 2;
-    const py = clampedY - pillH / 2;
-    const r = pillH / 2;
+  // Ajuste suave anti-sobreposição: se duas etiquetas ficarem encostadas, afasta alguns pixels
+  // sem sair da chapa para que TODOS os nomes fiquem 100% legíveis!
+  for (let iter = 0; iter < 6; iter++) {
+    for (let a = 0; a < pills.length; a++) {
+      for (let b = a + 1; b < pills.length; b++) {
+        const pa = pills[a];
+        const pb = pills[b];
+        const overlapX = (pa.pillW + pb.pillW) / 2 + 4 - Math.abs(pa.cx - pb.cx);
+        const overlapY = (pa.pillH + pb.pillH) / 2 + 4 - Math.abs(pa.cy - pb.cy);
+        if (overlapX > 0 && overlapY > 0) {
+          const push = Math.min(overlapY / 2 + 1, 10);
+          if (pa.cy <= pb.cy) {
+            pa.cy -= push;
+            pb.cy += push;
+          } else {
+            pa.cy += push;
+            pb.cy -= push;
+          }
+          // Mantém dentro da chapa e próximo à peça original
+          pa.cy = Math.max(
+            oy + pa.pillH / 2 + 4,
+            Math.min(oy + drawH - pa.pillH / 2 - 4, Math.max(pa.origY - 26, Math.min(pa.origY + 26, pa.cy)))
+          );
+          pb.cy = Math.max(
+            oy + pb.pillH / 2 + 4,
+            Math.min(oy + drawH - pb.pillH / 2 - 4, Math.max(pb.origY - 26, Math.min(pb.origY + 26, pb.cy)))
+          );
+        }
+      }
+    }
+  }
 
-    // Caixa branca pura com borda preta grossa (leitura perfeita em 203 dpi!)
+  for (const p of pills) {
+    const px = p.cx - p.pillW / 2;
+    const py = p.cy - p.pillH / 2;
+    const r = 8;
+
     ctx.beginPath();
     ctx.moveTo(px + r, py);
-    ctx.lineTo(px + pillW - r, py);
-    ctx.arcTo(px + pillW, py, px + pillW, py + r, r);
-    ctx.lineTo(px + pillW, py + pillH - r);
-    ctx.arcTo(px + pillW, py + pillH, px + pillW - r, py + pillH, r);
-    ctx.lineTo(px + r, py + pillH);
-    ctx.arcTo(px, py + pillH, px, py + pillH - r, r);
+    ctx.lineTo(px + p.pillW - r, py);
+    ctx.arcTo(px + p.pillW, py, px + p.pillW, py + r, r);
+    ctx.lineTo(px + p.pillW, py + p.pillH - r);
+    ctx.arcTo(px + p.pillW, py + p.pillH, px + p.pillW - r, py + p.pillH, r);
+    ctx.lineTo(px + r, py + p.pillH);
+    ctx.arcTo(px, py + p.pillH, px, py + p.pillH - r, r);
     ctx.lineTo(px, py + r);
     ctx.arcTo(px, py, px + r, py, r);
     ctx.closePath();
@@ -451,66 +455,124 @@ export function renderMonochromePlateMapDataUrl(params: {
     ctx.fillStyle = "#ffffff";
     ctx.fill();
     ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 3.5;
+    ctx.lineWidth = 3;
     ctx.stroke();
 
     ctx.fillStyle = "#000000";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(shortText, clampedX, clampedY + 1);
+    ctx.fillText(p.text, p.cx, p.cy + 1, p.pillW - 10);
   }
+
+  // Faixa FRENTE compacta e inequívoca logo abaixo da chapa
+  const barW = Math.min(drawW, Math.max(220, drawW * 0.55));
+  const barX = ox + (drawW - barW) / 2;
+  const barY = oy + drawH + 5;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(barX, barY, barW, frontBarH);
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "900 17px Arial, Helvetica, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(
+    rotate90 ? "DIREITA = FRENTE DA IMPRESSORA ▶" : "▲ FRENTE DA IMPRESSORA ▲",
+    barX + barW / 2,
+    barY + frontBarH / 2 + 1
+  );
+}
+
+/**
+ * Renderiza o mapa real da mesa como PNG dataURL (usado na versão A4 e compatibilidade).
+ */
+export function renderMonochromePlateMapDataUrl(params: {
+  plateW: number;
+  plateD: number;
+  margin: number;
+  placed: PlacedItem[];
+  displayLabelById: Map<string, string>;
+  mapNumberById: Map<string, number>;
+  rotateVertical?: boolean;
+}): string | null {
+  if (typeof document === "undefined") return null;
+  const { plateW, plateD } = params;
+  if (!(plateW > 0 && plateD > 0)) return null;
+
+  const rotate90 = Boolean(params.rotateVertical && plateW > plateD);
+  const effW = rotate90 ? plateD : plateW;
+  const effD = rotate90 ? plateW : plateD;
+
+  const canvasW = 1100;
+  const canvasH = Math.ceil((canvasW * effD) / effW) + 46;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvasW;
+  canvas.height = canvasH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  drawMonochromePlateMapOnCtx(ctx, {
+    x: 0,
+    y: 0,
+    width: canvasW,
+    height: canvasH,
+    ...params,
+  });
 
   return canvas.toDataURL("image/png");
 }
 
 /**
- * Monta o documento HTML autocontido pronto para envio direto à Bematech MP-4200 TH (80 mm)
- * ou folha A4, com design térmico P&B limpo, nítido e sem desperdício de papel.
+ * Monta o documento HTML enxuto para impressão via Windows Spooler / PDF (80 mm ou A4).
+ * Em 80 mm com `rotatedThermalDataUrl`, imprime o mesmíssimo bitmap deitado de 576 dots!
  */
-export function buildThermalReceiptHtml(data: ThermalReceiptData): string {
+export function buildThermalReceiptHtml(
+  data: ThermalReceiptData,
+  options?: { preRenderedThermalImageUrl?: string | null }
+): string {
   const is80 = data.paperFormat === "80mm";
-  const dateStr = data.printedAt.toLocaleDateString("pt-BR");
+
+  // Em 80mm, se recebemos o bitmap exato (já deitado 90° em 576 dots), imprime direto 1:1 sem desperdiçar papel!
+  if (is80 && options?.preRenderedThermalImageUrl) {
+    return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(data.printerName)} — Mesa ${data.plateIndex + 1}</title>
+  <style>
+    @page { size: 80mm auto; margin: 0mm; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+    img { width: 72mm; height: auto; display: block; margin: 0 auto; image-rendering: crisp-edges; }
+  </style>
+</head>
+<body>
+  <img src="${options.preRenderedThermalImageUrl}" alt="Comanda da Mesa" />
+</body>
+</html>`;
+  }
+
+  const dateStr = data.printedAt.toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "2-digit",
+  });
   const timeStr = data.printedAt.toLocaleTimeString("pt-BR", {
     hour: "2-digit",
     minute: "2-digit",
   });
   const plateBadge =
-    data.totalPlates > 1 ? `MESA ${data.plateIndex + 1} DE ${data.totalPlates}` : `MESA ${data.plateIndex + 1}`;
+    data.totalPlates > 1
+      ? `MESA ${data.plateIndex + 1}/${data.totalPlates}`
+      : `MESA ${data.plateIndex + 1}`;
 
-  const patientBlocksHtml = data.patientGroups
+  const patientRowsHtml = data.patientGroups
     .map((grp) => {
-      const metaBits: string[] = [];
-      if (grp.orderCodes.length > 0) metaBits.push(`OS ${grp.orderCodes.join(", ")}`);
-      if (grp.clinics.length > 0) metaBits.push(grp.clinics.join(" / "));
-
-      const piecesHtml = grp.pieces
-        .map((pc) => {
-          const detailParts: string[] = [];
-          if (pc.teeth) detailParts.push(`Dentes ${pc.teeth}`);
-          if (pc.arch) detailParts.push(pc.arch);
-          detailParts.push(pc.workTypeLabel);
-          const detailLine = detailParts.join(" · ");
-          return `
-            <div class="piece-row">
-              <span class="chk">&#9744;</span>
-              <span class="num">#${pc.mapNumber}</span>
-              <span class="piece-info">
-                <strong>${escapeHtml(detailLine)}</strong>
-                <span class="dims">${pc.placedW}×${pc.placedD}mm</span>
-              </span>
-            </div>
-          `;
-        })
-        .join("");
-
+      const nums = grp.pieces.map((p) => p.mapNumber).join(",");
       return `
-        <div class="patient-card">
-          <div class="patient-head">
-            <div class="patient-name">PACIENTE: ${escapeHtml(grp.patient)}</div>
-            <div class="patient-count">${escapeHtml(grp.workCountLabel)}</div>
-          </div>
-          ${metaBits.length > 0 ? `<div class="patient-meta">${escapeHtml(metaBits.join(" · "))}</div>` : ""}
-          <div class="piece-list">${piecesHtml}</div>
+        <div class="pat-row">
+          <span class="chk">&#9744;</span>
+          <span class="nums">#${escapeHtml(nums)}</span>
+          <span class="pat-name">${escapeHtml(grp.patient)}</span>
+          <span class="pat-qty">${grp.count > 1 ? `×${grp.count}` : "1"}</span>
         </div>
       `;
     })
@@ -525,7 +587,7 @@ export function buildThermalReceiptHtml(data: ThermalReceiptData): string {
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <title>OdontoPrint — ${escapeHtml(plateBadge)} (${escapeHtml(data.printerName)})</title>
+  <title>${escapeHtml(data.printerName)} — ${escapeHtml(plateBadge)}</title>
   <style>
     @page {
       size: ${is80 ? "80mm auto" : "A4 portrait"};
@@ -541,338 +603,146 @@ export function buildThermalReceiptHtml(data: ThermalReceiptData): string {
       padding: 0;
       background: #ffffff;
       color: #000000;
-      font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+      font-family: Arial, Helvetica, sans-serif;
     }
     .ticket {
       width: ${is80 ? "72mm" : "100%"};
       max-width: ${is80 ? "72mm" : "190mm"};
       margin: 0 auto;
-      padding: ${is80 ? "2.5mm 1.5mm 6mm 1.5mm" : "4mm 2mm"};
-      background: #ffffff;
-      color: #000000;
+      padding: ${is80 ? "2mm 1.5mm 4mm 1.5mm" : "4mm 2mm"};
     }
-    .brand-box {
+    .printer-head {
       background: #000000;
       color: #ffffff;
-      text-align: center;
-      padding: ${is80 ? "2.6mm 2mm" : "4mm 3mm"};
-      border-radius: 2mm;
-    }
-    .brand-title {
-      font-size: ${is80 ? "18pt" : "22pt"};
-      font-weight: 900;
-      letter-spacing: 1.8px;
-      line-height: 1.05;
-      margin: 0;
-    }
-    .brand-sub {
-      font-size: ${is80 ? "7.2pt" : "9.5pt"};
-      font-weight: 700;
-      letter-spacing: 0.9px;
-      margin-top: 1mm;
-      text-transform: uppercase;
-    }
-    .mesa-strip {
+      padding: ${is80 ? "2.2mm 2mm" : "3.5mm 4mm"};
+      border-radius: 1.8mm;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border: 1.5px solid #000000;
-      border-radius: 1.5mm;
-      padding: 1.4mm 2mm;
-      margin-top: 2mm;
-      font-size: ${is80 ? "8.5pt" : "10.5pt"};
-      font-weight: 900;
-    }
-    .info-grid {
-      margin-top: 2mm;
-      border-top: 1px dashed #000000;
-      border-bottom: 1px dashed #000000;
-      padding: 1.8mm 0;
-      font-size: ${is80 ? "8pt" : "10pt"};
-      line-height: 1.42;
-    }
-    .info-row {
-      display: flex;
-      justify-content: space-between;
       gap: 2mm;
     }
-    .info-label {
-      font-weight: 700;
+    .printer-name {
+      font-size: ${is80 ? "14pt" : "18pt"};
+      font-weight: 900;
       text-transform: uppercase;
+      line-height: 1.05;
+    }
+    .mesa-tag {
+      font-size: ${is80 ? "8.5pt" : "11pt"};
+      font-weight: 900;
       white-space: nowrap;
+      border: 1.2px solid #ffffff;
+      padding: 0.6mm 1.8mm;
+      border-radius: 1mm;
     }
-    .info-val {
-      font-weight: 900;
-      text-align: right;
-      word-break: break-word;
-    }
-    .notes-box {
+    .meta-bar {
       margin-top: 1.8mm;
-      border: 1.5px solid #000000;
-      padding: 1.4mm 2mm;
-      font-size: ${is80 ? "8pt" : "9.5pt"};
-      font-weight: 700;
-      border-radius: 1.2mm;
-    }
-    .section-title {
-      margin-top: 2.6mm;
-      margin-bottom: 1.5mm;
-      font-size: ${is80 ? "8.5pt" : "10.5pt"};
-      font-weight: 900;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
+      padding: 1.4mm 0;
       border-bottom: 2px solid #000000;
-      padding-bottom: 0.8mm;
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
-    }
-    .patient-card {
-      border: 1.4px solid #000000;
-      border-radius: 1.5mm;
-      padding: 1.5mm 1.8mm;
-      margin-bottom: 1.8mm;
-      page-break-inside: avoid;
-    }
-    .patient-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 1.5mm;
-    }
-    .patient-name {
-      font-size: ${is80 ? "8.6pt" : "10.5pt"};
+      gap: 1.5mm 4mm;
+      font-size: ${is80 ? "9.5pt" : "11.5pt"};
       font-weight: 900;
-      line-height: 1.2;
-      word-break: break-word;
     }
-    .patient-count {
+    .pat-list {
+      margin-top: 1.8mm;
+    }
+    .pat-row {
+      display: flex;
+      align-items: center;
+      gap: 1.8mm;
+      padding: 1mm 0;
+      border-bottom: 1px dotted #000000;
+      font-size: ${is80 ? "11pt" : "13pt"};
+      font-weight: 900;
+    }
+    .chk { font-size: ${is80 ? "12pt" : "14pt"}; line-height: 1; }
+    .nums { font-family: Consolas, monospace; font-size: ${is80 ? "9.5pt" : "11pt"}; }
+    .pat-name { flex: 1; word-break: break-word; }
+    .pat-qty {
       background: #000000;
       color: #ffffff;
-      font-size: ${is80 ? "7pt" : "8.5pt"};
-      font-weight: 900;
-      padding: 0.6mm 1.6mm;
+      padding: 0.4mm 1.8mm;
       border-radius: 1mm;
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-    .patient-meta {
-      font-size: ${is80 ? "7pt" : "8.5pt"};
-      font-weight: 700;
-      margin-top: 0.6mm;
-      padding-bottom: 0.8mm;
-      border-bottom: 1px dotted #000000;
-    }
-    .piece-list {
-      margin-top: 1mm;
-    }
-    .piece-row {
-      display: flex;
-      align-items: baseline;
-      gap: 1.2mm;
-      font-size: ${is80 ? "7.8pt" : "9.5pt"};
-      line-height: 1.35;
-      padding: 0.3mm 0;
-    }
-    .chk {
-      font-size: ${is80 ? "9.5pt" : "11pt"};
-      line-height: 1;
-      flex-shrink: 0;
-    }
-    .num {
-      font-family: Consolas, "Courier New", monospace;
-      font-weight: 900;
-      flex-shrink: 0;
-    }
-    .piece-info {
-      display: flex;
-      justify-content: space-between;
-      flex: 1;
-      gap: 1.5mm;
-      flex-wrap: wrap;
-    }
-    .dims {
-      font-family: Consolas, "Courier New", monospace;
-      font-size: ${is80 ? "6.8pt" : "8.2pt"};
-      font-weight: 700;
+      font-size: ${is80 ? "9pt" : "10.5pt"};
     }
     .map-wrap {
-      margin-top: 1.5mm;
-      border: 1.4px solid #000000;
+      margin-top: 2mm;
+      border: 1.5px solid #000000;
       border-radius: 1.5mm;
-      padding: 1.2mm;
-      text-align: center;
-      page-break-inside: avoid;
+      padding: 1mm;
     }
-    .map-img {
-      width: 100%;
-      height: auto;
-      display: block;
-      image-rendering: crisp-edges;
-    }
-    .checklist-box {
-      margin-top: 2.4mm;
+    .map-img { width: 100%; height: auto; display: block; image-rendering: crisp-edges; }
+    .bottom-row {
+      margin-top: 2mm;
+      padding-top: 1.8mm;
       border-top: 1.5px dashed #000000;
-      padding-top: 2mm;
-      font-size: ${is80 ? "7.6pt" : "9.2pt"};
-      font-weight: 800;
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 1.2mm 2mm;
-    }
-    .sig-area {
-      margin-top: 3mm;
-      font-size: ${is80 ? "7.6pt" : "9.2pt"};
-      font-weight: 700;
-      line-height: 1.9;
-    }
-    .sig-line {
-      border-bottom: 1px solid #000000;
-      display: inline-block;
-      width: ${is80 ? "44mm" : "85mm"};
-    }
-    .footer-qr {
-      margin-top: 2.5mm;
-      padding-top: 2mm;
-      border-top: 1px dashed #000000;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 2mm;
+      gap: 3mm;
     }
-    .footer-note {
-      font-size: ${is80 ? "6.8pt" : "8.2pt"};
-      font-weight: 700;
-      line-height: 1.35;
+    .checks {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.5mm 3mm;
+      font-size: ${is80 ? "9.5pt" : "11pt"};
+      font-weight: 900;
     }
-    .cut-line {
-      margin-top: 3.5mm;
-      text-align: center;
-      font-size: 6.8pt;
+    .qr-caption {
+      font-size: ${is80 ? "7.5pt" : "9pt"};
       font-weight: 700;
-      letter-spacing: 1px;
-      border-top: 1px dashed #000000;
-      padding-top: 1.2mm;
+      margin-top: 1.5mm;
     }
   </style>
 </head>
 <body>
   <div class="ticket">
-    <div class="brand-box">
-      <div class="brand-title">ODONTOPRINT</div>
-      <div class="brand-sub">Comanda de Mesa · Controle de Setor</div>
+    <div class="printer-head">
+      <div class="printer-name">${escapeHtml(data.printerName)}</div>
+      <div class="mesa-tag">${escapeHtml(plateBadge)} · ${data.totalPieces} pc</div>
     </div>
 
-    <div class="mesa-strip">
-      <span>${escapeHtml(plateBadge)}</span>
-      <span>${data.totalPieces} ${data.totalPieces === 1 ? "MODELO" : "MODELOS"} · ${data.patientGroups.length} ${data.patientGroups.length === 1 ? "PAC." : "PACS."}</span>
+    <div class="meta-bar">
+      ${data.completionLabel ? `<span>FIM: ${escapeHtml(data.completionLabel)}</span>` : ""}
+      <span>${escapeHtml(dateStr)} ${escapeHtml(timeStr)}</span>
+      ${data.resin?.trim() ? `<span>RESINA: ${escapeHtml(data.resin.trim())}</span>` : ""}
+      ${data.operator?.trim() ? `<span>OP: ${escapeHtml(data.operator.trim())}</span>` : ""}
     </div>
 
-    <div class="info-grid">
-      <div class="info-row">
-        <span class="info-label">Data / Hora:</span>
-        <span class="info-val">${escapeHtml(dateStr)} às ${escapeHtml(timeStr)}</span>
-      </div>
-      <div class="info-row">
-        <span class="info-label">Impressora:</span>
-        <span class="info-val">${escapeHtml(data.printerName)}</span>
-      </div>
-      <div class="info-row">
-        <span class="info-label">Chapa / Uso:</span>
-        <span class="info-val">${data.plateW}×${data.plateD}mm · ${data.utilizationPct}%</span>
-      </div>
-      ${
-        data.durationLabel
-          ? `<div class="info-row">
-        <span class="info-label">Previsao:</span>
-        <span class="info-val">${escapeHtml(data.durationLabel)}${data.completionLabel ? ` (Fim ${escapeHtml(data.completionLabel)})` : ""}</span>
-      </div>`
-          : ""
-      }
-      ${
-        data.sector?.trim()
-          ? `<div class="info-row">
-        <span class="info-label">Setor Destino:</span>
-        <span class="info-val">${escapeHtml(data.sector.trim().toUpperCase())}</span>
-      </div>`
-          : ""
-      }
-      ${
-        data.resin?.trim()
-          ? `<div class="info-row">
-        <span class="info-label">Resina:</span>
-        <span class="info-val">${escapeHtml(data.resin.trim())}</span>
-      </div>`
-          : ""
-      }
-      ${
-        data.operator?.trim()
-          ? `<div class="info-row">
-        <span class="info-label">Operador:</span>
-        <span class="info-val">${escapeHtml(data.operator.trim())}</span>
-      </div>`
-          : ""
-      }
-    </div>
+    ${data.notes?.trim() ? `<div style="margin-top:1.5mm;border:1.5px solid #000;padding:1mm 1.8mm;font-weight:900;font-size:${is80 ? "9.5pt" : "11pt"};">OBS: ${escapeHtml(data.notes.trim())}</div>` : ""}
 
-    ${data.notes?.trim() ? `<div class="notes-box">OBS: ${escapeHtml(data.notes.trim())}</div>` : ""}
-
-    <div class="section-title">
-      <span>Pacientes e Trabalhos</span>
-      <span>${data.totalPieces} pc</span>
-    </div>
-
-    ${patientBlocksHtml}
+    <div class="pat-list">${patientRowsHtml}</div>
 
     ${
       data.mapImageDataUrl
-        ? `
-      <div class="section-title">
-        <span>Desenho Real da Mesa</span>
-        <span>${data.mapRotatedVertical ? "Vertical" : "Horizontal"}</span>
-      </div>
-      <div class="map-wrap">
-        <img class="map-img" src="${data.mapImageDataUrl}" alt="Desenho da mesa com todos os modelos" />
-      </div>
-    `
+        ? `<div class="map-wrap"><img class="map-img" src="${data.mapImageDataUrl}" alt="Desenho da mesa" /></div>`
         : ""
     }
 
-    <div class="checklist-box">
-      <span>&#9744; Retirado da chapa</span>
-      <span>&#9744; Lavagem IPA</span>
-      <span>&#9744; Pos-cura UV</span>
-      <span>&#9744; Conferido CQ</span>
-    </div>
-
-    <div class="sig-area">
-      <div>Recebido por: <span class="sig-line"></span></div>
-      <div>Hora entrega: <span class="sig-line"></span></div>
-    </div>
-
-    ${
-      qrSvg
-        ? `
-      <div class="footer-qr">
-        <div class="footer-note">
-          <strong>ODONTOPRINT${data.batchNumber ? ` · MESA #${data.batchNumber}` : ""}</strong><br/>
-          ${data.hasLinkedBatch ? "Bipe o QR p/ abrir, iniciar ou finalizar" : "Aponte a câmera para abrir o sistema"}<br/>
-          ${escapeHtml(dateStr)} · ${escapeHtml(timeStr)}
+    <div class="bottom-row">
+      <div>
+        <div class="checks">
+          <span>&#9744; Retir.</span>
+          <span>&#9744; Lav.</span>
+          <span>&#9744; Cura</span>
+          <span>&#9744; CQ</span>
         </div>
-        <div>${qrSvg}</div>
+        <div class="qr-caption">
+          ${data.hasLinkedBatch ? "Bipe QR: 1º Fila · 2º Resina · 3º Fim" : "Bipe QR p/ abrir o sistema"}
+        </div>
       </div>
-    `
-        : ""
-    }
-
-    ${is80 ? `<div class="cut-line">✂ ODONTOPRINT · DESTAQUE AQUI ✂</div>` : ""}
+      ${qrSvg ? `<div>${qrSvg}</div>` : ""}
+    </div>
   </div>
 </body>
 </html>`;
 }
 
 /**
- * Imprime o HTML da comanda em um iframe oculto isolado (sem popup blocker e sem
- * imprimir o resto da interface escura — perfeito para Bematech MP-4200 TH!).
+ * Imprime o HTML da comanda em um iframe oculto isolado (sem popup blocker).
  */
 export function printReceiptHtml(html: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -914,7 +784,6 @@ export function printReceiptHtml(html: string): Promise<void> {
       doc.write(html);
       doc.close();
 
-      // Aguarda imagem do desenho da mesa decodificar completamente antes de abrir o spooler
       const runPrint = () => {
         try {
           iframe.contentWindow?.focus();
