@@ -30,15 +30,6 @@ import {
   Usb,
 } from "lucide-react";
 
-const SECTOR_PRESETS = [
-  "Acabamento",
-  "Lavagem & Cura",
-  "Prótese / Gesso",
-  "Conferência / CQ",
-  "CAD / CAM",
-];
-
-const LS_SECTOR = "odontoprint:receipt_sector";
 const LS_RESIN = "odontoprint:receipt_resin";
 const LS_OPERATOR = "odontoprint:receipt_operator";
 
@@ -82,7 +73,6 @@ export function ThermalReceiptModal({
   const [paperFormat, setPaperFormat] = useState<"80mm" | "a4">("80mm");
   const [verticalMap, setVerticalMap] = useState<boolean>(true);
   const [includeQr, setIncludeQr] = useState<boolean>(true);
-  const [sector, setSector] = useState<string>("Acabamento");
   const [resin, setResin] = useState<string>("");
   const [operator, setOperator] = useState<string>("");
   const [notes, setNotes] = useState<string>("");
@@ -97,10 +87,8 @@ export function ThermalReceiptModal({
   useEffect(() => {
     if (typeof window === "undefined") return;
     setWebSerialReady(isWebSerialSupported());
-    const savedSector = localStorage.getItem(LS_SECTOR);
     const savedResin = localStorage.getItem(LS_RESIN);
     const savedOp = localStorage.getItem(LS_OPERATOR);
-    if (savedSector) setSector(savedSector);
     if (savedResin) setResin(savedResin);
     if (savedOp) setOperator(savedOp);
   }, []);
@@ -109,11 +97,6 @@ export function ThermalReceiptModal({
   useEffect(() => {
     if (open) setPrintedAt(new Date());
   }, [open]);
-
-  const updateSector = (val: string) => {
-    setSector(val);
-    if (typeof window !== "undefined") localStorage.setItem(LS_SECTOR, val);
-  };
 
   const updateResin = (val: string) => {
     setResin(val);
@@ -172,7 +155,6 @@ export function ThermalReceiptModal({
     completionLabel,
     totalLayers,
     maxZMm,
-    sector,
     operator,
     resin,
     notes,
@@ -204,7 +186,6 @@ export function ThermalReceiptModal({
       completionLabel,
       totalLayers,
       maxZMm,
-      sector,
       operator,
       resin,
       notes,
@@ -240,7 +221,6 @@ export function ThermalReceiptModal({
     completionLabel,
     totalLayers,
     maxZMm,
-    sector,
     operator,
     resin,
     notes,
@@ -377,36 +357,6 @@ export function ThermalReceiptModal({
               </p>
             </div>
           )}
-
-          {/* Setor destino */}
-          <div className="space-y-1.5">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Setor de Destino
-            </label>
-            <div className="flex flex-wrap gap-1">
-              {SECTOR_PRESETS.map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  onClick={() => updateSector(s)}
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border transition ${
-                    sector === s
-                      ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
-                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {s}
-                </button>
-              ))}
-            </div>
-            <input
-              type="text"
-              value={sector}
-              onChange={(e) => updateSector(e.target.value)}
-              placeholder="Ex.: Acabamento / Prótese"
-              className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-cyan-400"
-            />
-          </div>
 
           {/* Resina + Operador */}
           <div className="grid grid-cols-2 gap-2">
@@ -612,12 +562,6 @@ export function ThermalReceiptModal({
                     {durationLabel}
                     {completionLabel ? ` (Fim ${completionLabel})` : ""}
                   </span>
-                </div>
-              )}
-              {sector.trim() && (
-                <div className="flex justify-between gap-2">
-                  <span className="font-bold uppercase">Setor Destino:</span>
-                  <span className="font-black text-right uppercase">{sector.trim()}</span>
                 </div>
               )}
               {resin.trim() && (
