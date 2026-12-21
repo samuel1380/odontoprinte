@@ -139,7 +139,7 @@ export function ThermalReceiptModal({
     typeof window !== "undefined" ? `${window.location.origin}/fila` : "https://odontoprint.app/fila";
 
   const previewQrSvg = useMemo(
-    () => (includeQr ? generateQRCodeSvg(qrTargetUrl, 74) : ""),
+    () => (includeQr ? generateQRCodeSvg(qrTargetUrl, 108) : ""),
     [includeQr, qrTargetUrl]
   );
 
@@ -406,9 +406,9 @@ export function ThermalReceiptModal({
             onClick={() => setIncludeQr((v) => !v)}
             className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition"
           >
-            <span className="flex items-center gap-2 text-slate-200 font-semibold">
+              <span className="flex items-center gap-2 text-slate-200 font-semibold">
               <QrCode className="w-3.5 h-3.5 text-cyan-400" />
-              Incluir QR Code da Fila Digital
+              Incluir QR Code para abrir o sistema
             </span>
             <span
               className={`w-4 h-4 rounded flex items-center justify-center border ${
@@ -677,8 +677,8 @@ export function ThermalReceiptModal({
             {includeQr && previewQrSvg && (
               <div className="mt-2.5 pt-2 border-t border-dashed border-black flex items-center justify-between gap-2">
                 <div className="text-[8.5px] font-bold leading-snug">
-                  <div className="font-black">ODONTOPRINT LAB</div>
-                  <div>Acompanhe na Fila Digital</div>
+                  <div className="font-black">ODONTOPRINT</div>
+                  <div>Aponte a câmera para abrir o sistema</div>
                   <div>
                     {dateStr} · {timeStr}
                   </div>

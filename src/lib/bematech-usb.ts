@@ -197,7 +197,8 @@ function drawRoundedRect(
 }
 
 /**
- * Desenha um QR Code P&B puro direto da matriz (zero carregamento SVG assíncrono — 100% nítido em 203 dpi!).
+ * Desenha um QR Code ISO/IEC 18004 P&B puro direto da matriz com zona de silêncio de 4 módulos
+ * (100% escaneável por qualquer câmera de celular mesmo em bobina térmica 203 dpi!).
  */
 function drawCrispQrCode(
   ctx: CanvasRenderingContext2D,
@@ -208,8 +209,9 @@ function drawCrispQrCode(
 ) {
   const matrix = generateQRCodeMatrix(text);
   const n = matrix.length;
-  const totalMods = n + 2; // 1 módulo de margem branca ao redor
-  const modPx = Math.max(2, Math.floor(targetSize / totalMods));
+  const quiet = 4; // Zona de silêncio oficial ISO/IEC 18004
+  const totalMods = n + quiet * 2;
+  const modPx = Math.max(3, Math.floor(targetSize / totalMods));
   const actualSize = modPx * totalMods;
   const offX = x + Math.floor((targetSize - actualSize) / 2);
   const offY = y + Math.floor((targetSize - actualSize) / 2);
@@ -220,7 +222,7 @@ function drawCrispQrCode(
   for (let r = 0; r < n; r++) {
     for (let c = 0; c < n; c++) {
       if (matrix[r][c]) {
-        ctx.fillRect(offX + (c + 1) * modPx, offY + (r + 1) * modPx, modPx, modPx);
+        ctx.fillRect(offX + (c + quiet) * modPx, offY + (r + quiet) * modPx, modPx, modPx);
       }
     }
   }
@@ -536,7 +538,7 @@ export async function renderThermalReceiptCanvas(
   ctx.fillText("Hora entrega: __________________________", pad, y);
   y += 40;
 
-  // 8. Rodapé com QR Code nítido desenhado direto da matriz (100% garantido, zero falha de SVG!)
+  // 8. Rodapé com QR Code ISO/IEC 18004 grande (192 dots = 24 mm) e zona de silêncio oficial!
   if (data.includeQrCode !== false) {
     ctx.save();
     ctx.strokeStyle = "#000000";
@@ -549,25 +551,29 @@ export async function renderThermalReceiptCanvas(
     ctx.restore();
     y += 14;
 
-    const qrSize = 136;
-    drawCrispQrCode(
-      ctx,
-      data.qrTargetUrl || "https://odontoprint.app/fila",
-      W - pad - qrSize,
-      y,
-      qrSize
-    );
+    const qrUrl = data.qrTargetUrl || "https://odontoprint.app/fila";
+    const qrSize = 192;
+    drawCrispQrCode(ctx, qrUrl, W - pad - qrSize, y, qrSize);
+
+    let shortHost = "odontoprint";
+    try {
+      shortHost = new URL(qrUrl).host;
+    } catch {
+      shortHost = qrUrl.replace(/^https?:\/\//i, "").split("/")[0] || "odontoprint";
+    }
 
     ctx.fillStyle = "#000000";
     ctx.textAlign = "left";
     ctx.textBaseline = "top";
-    ctx.font = "900 22px Arial, Helvetica, sans-serif";
-    ctx.fillText("ODONTOPRINT LAB", pad, y + 18);
+    ctx.font = "900 23px Arial, Helvetica, sans-serif";
+    ctx.fillText("ODONTOPRINT", pad, y + 18);
     ctx.font = "700 18px Arial, Helvetica, sans-serif";
-    ctx.fillText("Acompanhe o lote na", pad, y + 52);
-    ctx.fillText("Fila Digital pelo QR", pad, y + 76);
-    ctx.font = "700 17px Consolas, monospace";
-    ctx.fillText(`${dateStr} · ${timeStr}`, pad, y + 106);
+    ctx.fillText("Aponte a câmera", pad, y + 54);
+    ctx.fillText("para abrir o sistema", pad, y + 78);
+    ctx.font = "700 15px Consolas, monospace";
+    ctx.fillText(shortHost.slice(0, 26), pad, y + 114);
+    ctx.font = "700 16px Consolas, monospace";
+    ctx.fillText(`${dateStr} · ${timeStr}`, pad, y + 144);
     y += qrSize + 18;
   }
 

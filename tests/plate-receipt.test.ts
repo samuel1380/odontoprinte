@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
+import QRCode from "qrcode";
 import {
   buildThermalReceiptHtml,
   groupPlateItemsByPatient,
   type ReceiptModelMeta,
 } from "@/lib/plate-receipt";
+import { generateQRCodeMatrix } from "@/lib/qrcode";
 import type { PlacedItem } from "@/lib/plate-nesting";
 
 function makePlaced(id: string, label: string, x: number, y: number, w = 50, d = 45): PlacedItem {
@@ -194,5 +196,20 @@ describe("plate-receipt — Comanda Térmica Bematech MP-4200 TH (80 mm)", () =>
     expect(htmlA4).toContain("size: A4 portrait;");
     expect(htmlA4).toContain("MESA 1 DE 2");
     expect(htmlA4).not.toContain("DESTAQUE AQUI");
+  });
+
+  it("gera QR Code ISO/IEC 18004 real (com Reed-Solomon e bits de formato) para abrir o sistema", () => {
+    const url = "https://odontoprinte.onrender.com/fila";
+    const mat = generateQRCodeMatrix(url);
+    const ref = QRCode.create(url, { errorCorrectionLevel: "M" });
+
+    expect(mat.length).toBe(ref.modules.size);
+    for (let r = 0; r < mat.length; r++) {
+      for (let c = 0; c < mat.length; c++) {
+        expect(mat[r][c]).toBe(ref.modules.get(r, c) === 1);
+      }
+    }
+    // Verifica o dark module obrigatório da especificação ISO/IEC 18004: (4*version + 9, 8) === true
+    expect(mat[mat.length - 8][8]).toBe(true);
   });
 });

@@ -516,7 +516,7 @@ export function buildThermalReceiptHtml(data: ThermalReceiptData): string {
 
   const qrSvg =
     data.includeQrCode !== false
-      ? generateQRCodeSvg(data.qrTargetUrl || "https://odontoprint.app/fila", is80 ? 78 : 96)
+      ? generateQRCodeSvg(data.qrTargetUrl || "https://odontoprint.app/fila", is80 ? 112 : 128)
       : "";
 
   return `<!DOCTYPE html>
@@ -852,8 +852,8 @@ export function buildThermalReceiptHtml(data: ThermalReceiptData): string {
         ? `
       <div class="footer-qr">
         <div class="footer-note">
-          <strong>ODONTOPRINT LAB</strong><br/>
-          Acompanhe o lote na Fila Digital<br/>
+          <strong>ODONTOPRINT</strong><br/>
+          Aponte a câmera para abrir o sistema<br/>
           ${escapeHtml(dateStr)} · ${escapeHtml(timeStr)}
         </div>
         <div>${qrSvg}</div>
