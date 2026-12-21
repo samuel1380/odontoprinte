@@ -860,6 +860,44 @@ export class OdontoPrintService {
     if (cadista) saveLocal("odontoprint_last_cadista", cadista);
   }
 
+  /**
+   * Retorna os nomes de clínicas já cadastradas no histórico/fila (Supabase + cache local)
+   * para o parser de arquivos 3D remover com precisão qualquer clínica do nome do paciente.
+   */
+  static async getKnownClinicNames(): Promise<string[]> {
+    const set = new Set<string>();
+    const addIfReal = (raw: unknown) => {
+      if (typeof raw !== "string") return;
+      const c = raw.trim();
+      const low = c.toLowerCase();
+      if (c.length >= 2 && low !== "clínica geral" && low !== "clinica geral") {
+        set.add(c);
+      }
+    };
+
+    const localItems = loadLocal<any[]>("odontoprint_job_items", mockPrintJobItems);
+    for (const it of localItems) addIfReal(it?.clinic_name);
+
+    const { client, isConfigured } = this.getSupabase();
+    if (isConfigured && client) {
+      try {
+        const { data, error } = await client
+          .from("print_job_items")
+          .select("clinic_name")
+          .not("clinic_name", "is", null)
+          .limit(500);
+        if (!error && data) {
+          for (const row of data as Array<{ clinic_name?: string | null }>) {
+            addIfReal(row.clinic_name);
+          }
+        }
+      } catch {
+        // segue com a lista local + parser estrutural offline
+      }
+    }
+    return Array.from(set);
+  }
+
   static async getPrintCards(filters?: {
     status?: PrintCardStatus | "TODOS";
     clinic?: string;

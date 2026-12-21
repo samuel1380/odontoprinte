@@ -42,7 +42,7 @@ import {
 import { runNestingInWorker, type NestingRunHandle } from "@/lib/nesting-worker-client";
 import { savePendingMesh } from "@/lib/mesh-storage";
 import {
-  parseFileName,
+  parseFileNamesBatch,
   getWorkTypeBadgeInfo,
   buildPlateDisplayLabels,
 } from "@/lib/parse-filename";
@@ -144,6 +144,7 @@ export default function MontagemPage() {
   const [lockedById, setLockedById] = useState<Record<string, LockedPlacement>>({});
 
   // Ações de exportação e fila
+  const [knownClinics, setKnownClinics] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
   const [building, setBuilding] = useState(false);
   const [buildingMode, setBuildingMode] = useState<"3mf" | "zip" | "stl" | "supports" | null>(null);
@@ -151,7 +152,7 @@ export default function MontagemPage() {
   const [worksheetOpen, setWorksheetOpen] = useState(false);
   const [sentBatchesByKey, setSentBatchesByKey] = useState<Record<string, LinkedQueueBatchInfo>>({});
 
-  // Carrega impressoras cadastradas no Supabase
+  // Carrega impressoras e clínicas já conhecidas no Supabase (para nunca vazar clínica no nome do paciente)
   useEffect(() => {
     OdontoPrintService.getPrinters()
       .then((list) => {
@@ -160,6 +161,10 @@ export default function MontagemPage() {
       })
       .catch(() => toast.error("Erro ao carregar impressoras."))
       .finally(() => setLoadingPrinters(false));
+
+    OdontoPrintService.getKnownClinicNames()
+      .then((clinics) => setKnownClinics(clinics))
+      .catch(() => {});
   }, []);
 
   const printer = printers.find((p) => p.id === printerId);
@@ -187,45 +192,34 @@ export default function MontagemPage() {
 
     setModels((prev) => {
       const names = new Set(prev.map((m) => m.name.toLowerCase()));
-      const fresh = valid
-        .filter((f) => !names.has(f.name.toLowerCase()))
-        .map((f) => {
-          let patient = f.name.replace(/\.[^/.]+$/, "");
-          let clinic: string | null = null;
-          let orderCode: string | null = null;
-          let teeth: string | null = null;
-          let arch: "SUP" | "INF" | null = null;
-          let workType: string | null = null;
-          let version: string | null = null;
-          try {
-            const parsed = parseFileName(f.name, []);
-            patient = parsed.patient || patient;
-            clinic = parsed.clinic || null;
-            orderCode = parsed.orderCode || null;
-            teeth = parsed.teeth || null;
-            arch = parsed.arch || null;
-            workType = parsed.workType;
-            version = parsed.version || null;
-          } catch {
-            // mantém nome do arquivo
-          }
-          return {
-            id: crypto.randomUUID(),
-            file: f,
-            name: f.name,
-            patient: patient.toUpperCase(),
-            clinic,
-            orderCode,
-            teeth,
-            arch,
-            workType,
-            version,
-            size: null,
-            parsing: true,
-            manualW: "",
-            manualD: "",
-          } as UploadModel;
-        });
+      const newFiles = valid.filter((f) => !names.has(f.name.toLowerCase()));
+      if (newFiles.length === 0) return prev;
+
+      const parsedList = parseFileNamesBatch(
+        newFiles.map((f) => f.name),
+        knownClinics
+      );
+
+      const fresh = newFiles.map((f, idx) => {
+        const parsed = parsedList[idx];
+        const patient = parsed?.patient || f.name.replace(/\.[^/.]+$/, "");
+        return {
+          id: crypto.randomUUID(),
+          file: f,
+          name: f.name,
+          patient: patient.toUpperCase(),
+          clinic: parsed?.clinic || null,
+          orderCode: parsed?.orderCode || null,
+          teeth: parsed?.teeth || null,
+          arch: parsed?.arch || null,
+          workType: parsed?.workType ?? null,
+          version: parsed?.version || null,
+          size: null,
+          parsing: true,
+          manualW: "",
+          manualD: "",
+        } as UploadModel;
+      });
 
       // Alerta apenas quando há versão revisada ou duplicidade da MESMA arcada/dente
       // (não dispara falso alarme para pares normais Superior + Inferior do mesmo paciente!)
@@ -251,7 +245,7 @@ export default function MontagemPage() {
 
       return [...prev, ...fresh];
     });
-  }, []);
+  }, [knownClinics]);
 
   // Lê geometria STL em segundo plano com rasterização submilimétrica (0,5 mm)
   const modelIdsKey = models.map((m) => m.id).join(",");
@@ -1466,7 +1460,7 @@ export default function MontagemPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <p className="font-bold text-white truncate">{m.patient}</p>
-                        {m.teeth && (
+                        {(m.teeth || m.arch) && (
                           <span
                             className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold border ${
                               m.arch === "INF"
@@ -1474,7 +1468,7 @@ export default function MontagemPage() {
                                 : "bg-sky-500/15 text-sky-300 border-sky-500/30"
                             }`}
                           >
-                            {m.arch ? `${m.arch} · ` : ""}{m.teeth}
+                            {m.arch && m.teeth ? `${m.arch} · ${m.teeth}` : m.teeth || m.arch}
                           </span>
                         )}
                         {m.orderCode && (

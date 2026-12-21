@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   parseFileName,
+  parseFileNamesBatch,
   stripExtension,
   normalizeToken,
   buildPlateDisplayLabels,
@@ -185,5 +186,122 @@ describe("parseFileName: leitura do nome do arquivo", () => {
     expect(r2.patient).toBe("TELMA ALVES");
     expect(r2.teeth).toBe("36-46");
     expect(r2.arch).toBe("INF");
+  });
+
+  it("remove SEMPRE o nome da clínica (conhecida ou inédita) em qualquer formato — sem OS, com `_`, travessão ou hífen", () => {
+    // Casos reais relatados (ODC Planaltina sem OS + Odonto Linhares com OS)
+    const m1 = parseFileName("ODC -PLANALTINA_MONICA CAVALCANTI- modelo sup.stl");
+    expect(m1.patient).toBe("MONICA CAVALCANTI");
+    expect(m1.clinic).toBe("ODC -PLANALTINA");
+    expect(m1.arch).toBe("SUP");
+
+    const m2 = parseFileName("ODC -PLANALTINA_MONICA CAVALCANTI--33-32-31-41-42-43-modelbase.stl");
+    expect(m2.patient).toBe("MONICA CAVALCANTI");
+    expect(m2.clinic).toBe("ODC -PLANALTINA");
+    expect(m2.teeth).toBe("33-32-31-41-42-43");
+    expect(m2.arch).toBe("INF");
+
+    const c1 = parseFileName("ODONTO LINHARES_6314 - CRISTIANE FRANCISCA--17-16-27-modelbase.stl");
+    expect(c1.patient).toBe("CRISTIANE FRANCISCA");
+    expect(c1.clinic).toBe("ODONTO LINHARES");
+    expect(c1.orderCode).toBe("6314");
+    expect(c1.teeth).toBe("17-16-27");
+    expect(c1.arch).toBe("SUP");
+
+    // Qualquer clínica nova/desconhecida antes de `_`
+    const unk1 = parseFileName("NOVA ERA_ANA PAULA SILVA-modelo inf.stl");
+    expect(unk1.patient).toBe("ANA PAULA SILVA");
+    expect(unk1.clinic).toBe("NOVA ERA");
+    expect(unk1.arch).toBe("INF");
+
+    const unk2 = parseFileName("XYZ_CARLOS-EDUARDO-11-21-modelbase.stl");
+    expect(unk2.patient).toBe("CARLOS EDUARDO");
+    expect(unk2.clinic).toBe("XYZ");
+    expect(unk2.teeth).toBe("11-21");
+
+    const unk3 = parseFileName("SORRIDENTS_JAMILE-sup.stl");
+    expect(unk3.patient).toBe("JAMILE");
+    expect(unk3.clinic).toBe("SORRIDENTS");
+    expect(unk3.arch).toBe("SUP");
+
+    // Sem underscore: blocos com travessão espaçado ` - ` (clínica antes ou depois do paciente!)
+    const d1 = parseFileName("STUDIO VIDA - GOIANIA - BEATRIZ SOUZA - 14-15 - modelbase.stl");
+    expect(d1.patient).toBe("BEATRIZ SOUZA");
+    expect(d1.clinic).toBe("STUDIO VIDA - GOIANIA");
+    expect(d1.teeth).toBe("14-15");
+
+    const d2 = parseFileName("BEATRIZ SOUZA - ODONTO LINHARES - sup.stl");
+    expect(d2.patient).toBe("BEATRIZ SOUZA");
+    expect(d2.clinic).toBe("ODONTO LINHARES");
+    expect(d2.arch).toBe("SUP");
+
+    const d3 = parseFileName("DR. MARCOS ANTONIO - JULIANA PEREIRA - 36-46-modelbase.stl");
+    expect(d3.patient).toBe("JULIANA PEREIRA");
+    expect(d3.clinic).toBe("DR. MARCOS ANTONIO");
+    expect(d3.teeth).toBe("36-46");
+    expect(d3.arch).toBe("INF");
+
+    const d4 = parseFileName("PLANALTINA - MONICA - modelo sup.stl");
+    expect(d4.patient).toBe("MONICA");
+    expect(d4.clinic).toBe("PLANALTINA");
+    expect(d4.arch).toBe("SUP");
+
+    const oNoOs = parseFileName("ODONTO LINHARES_CRISTIANE FRANCISCA--17-16-27-modelbase.stl");
+    expect(oNoOs.patient).toBe("CRISTIANE FRANCISCA");
+    expect(oNoOs.clinic).toBe("ODONTO LINHARES");
+    expect(oNoOs.teeth).toBe("17-16-27");
+    expect(oNoOs.arch).toBe("SUP");
+
+    // Só hífens simples ou só underscores com sigla de clínica
+    const h1 = parseFileName("ODC-PLANALTINA-MONICA-CAVALCANTI-16-modelbase.stl");
+    expect(h1.patient).toBe("MONICA CAVALCANTI");
+    expect(h1.clinic).toBe("ODC PLANALTINA");
+    expect(h1.teeth).toBe("16");
+
+    const u1 = parseFileName("ODC_PLANALTINA_MONICA_CAVALCANTI_16_modelbase.stl");
+    expect(u1.patient).toBe("MONICA CAVALCANTI");
+    expect(u1.clinic).toBe("ODC PLANALTINA");
+    expect(u1.teeth).toBe("16");
+
+    // Arquivo sem clínica NÃO deve cortar o primeiro nome do paciente
+    const noClinic1 = parseFileName("MONICA CAVALCANTI - modelo sup.stl");
+    expect(noClinic1.patient).toBe("MONICA CAVALCANTI");
+    expect(noClinic1.clinic).toBeNull();
+    expect(noClinic1.arch).toBe("SUP");
+
+    const noClinic2 = parseFileName("ANA_PAULA-sup.stl");
+    expect(noClinic2.patient).toBe("ANA PAULA");
+    expect(noClinic2.clinic).toBeNull();
+    expect(noClinic2.arch).toBe("SUP");
+
+    // Etiquetas da mesa nunca mostram sigla da clínica (mesmo em fallback)
+    const labels = buildPlateDisplayLabels([
+      { id: "m1", patient: m1.patient!, teeth: m1.teeth, arch: m1.arch },
+      { id: "m2", patient: m2.patient!, teeth: m2.teeth, arch: m2.arch },
+      { id: "guard", patient: "ODC PLANALTINA MONICA CAVALCANTI", teeth: null, arch: "SUP" },
+    ]);
+    expect(labels.get("m1")).toBe("MONICA · SUP");
+    expect(labels.get("m2")).toBe("MONICA · 33-43");
+    expect(labels.get("guard")).toBe("MONICA · SUP");
+  });
+
+  it("parseFileNamesBatch remove prefixos comuns de clínicas inéditas em lote sem cortar nomes próprios repetidos", () => {
+    // Clínica inédita sem palavras odontológicas, só com espaço no lote
+    const batch = parseFileNamesBatch([
+      "VITA BELLA JOAO PEDRO-16-modelbase.stl",
+      "VITA BELLA CARLOS SILVA-21-modelbase.stl",
+    ]);
+    expect(batch[0].clinic).toBe("VITA BELLA");
+    expect(batch[0].patient).toBe("JOAO PEDRO");
+    expect(batch[1].clinic).toBe("VITA BELLA");
+    expect(batch[1].patient).toBe("CARLOS SILVA");
+
+    // Proteção: duas pacientes diferentes chamadas MARIA NÃO perdem o primeiro nome!
+    const marias = parseFileNamesBatch([
+      "MARIA_CLARA-16-modelbase.stl",
+      "MARIA_LUCIENE-21-modelbase.stl",
+    ]);
+    expect(marias[0].patient).toBe("MARIA CLARA");
+    expect(marias[1].patient).toBe("MARIA LUCIENE");
   });
 });

@@ -27,7 +27,7 @@ import {
   BatchDerivedStatus,
 } from "@/lib/batch-status";
 import { formatDate } from "@/lib/utils";
-import { parseFileName } from "@/lib/parse-filename";
+import { parseFileNamesBatch } from "@/lib/parse-filename";
 import {
   MESA_SCAN_EVENT,
   resolveNextMesaScanAction,
@@ -990,6 +990,7 @@ export default function FilaPage() {
     let parsedClinics = 0;
     let parsedWorks = 0;
 
+    const acceptedFiles: File[] = [];
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       const ext = "." + file.name.split(".").pop()?.toLowerCase();
@@ -997,10 +998,19 @@ export default function FilaPage() {
         toast.warning(`Arquivo ${file.name} ignorado (apenas .stl, .obj, .3mf, .ply aceitos).`);
         continue;
       }
+      acceptedFiles.push(file);
+    }
 
-      // Lê clínica/doutor, paciente e tipo de peça direto do nome do arquivo.
-      // O conteúdo do arquivo nunca é lido por inteiro (só 1MB p/ hash).
-      const parsed = parseFileName(file.name, knownClinics);
+    // Lê clínica/doutor, paciente e tipo de peça direto do nome dos arquivos em lote.
+    // O conteúdo do arquivo nunca é lido por inteiro (só 1MB p/ hash).
+    const parsedBatch = parseFileNamesBatch(
+      acceptedFiles.map((f) => f.name),
+      knownClinics
+    );
+
+    for (let i = 0; i < acceptedFiles.length; i++) {
+      const file = acceptedFiles[i];
+      const parsed = parsedBatch[i];
       if (parsed.clinic) parsedClinics++;
       if (parsed.workType) parsedWorks++;
 
