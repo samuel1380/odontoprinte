@@ -1577,39 +1577,32 @@ export default function FilaPage() {
   return (
     <AppShell>
       <div className="space-y-4 max-w-[1400px] mx-auto">
-        {/* Cabeçalho */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-lg sm:text-xl font-semibold text-white tracking-tight flex items-center gap-2">
-                <Layers className="w-5 h-5 text-cyan-400" />
-                Fila de Impressão 3D
-              </h1>
-              <span
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold"
-                title="Bipe o QR Code da comanda com o leitor Honeywell: 1º vai p/ mesa · 2º escolhe resina/inicia · 3º finaliza"
-              >
-                <ScanLine className="w-3 h-3" />
-                Leitor QR Honeywell ativo
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Mesas, produção e falhas — bipe a comanda em qualquer tela para abrir, iniciar ou finalizar.
-            </p>
+        {/* Cabeçalho limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
+              <Layers className="w-5 h-5 text-cyan-400" />
+              Fila
+            </h1>
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold"
+              title="Leitor QR Honeywell ativo: 1º bipe abre a mesa · 2º escolhe resina e inicia · 3º finaliza"
+            >
+              <ScanLine className="w-3 h-3" />
+              QR ativo
+            </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Button
-              onClick={() => setIsUploadModalOpen(true)}
-              className="w-full sm:w-auto justify-center bg-white hover:bg-slate-200 text-slate-900 rounded-lg text-xs font-semibold px-3 h-9 gap-1.5 shadow"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Nova Mesa de Impressão</span>
-            </Button>
-          </div>
+          <Button
+            onClick={() => setIsUploadModalOpen(true)}
+            className="bg-white hover:bg-slate-200 text-slate-950 rounded-full text-xs font-bold px-4 h-9 gap-1.5 shadow"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Nova Mesa</span>
+          </Button>
         </div>
 
-        {/* Zona de Drop direto de arquivos para criar Mesa de Impressão */}
+        {/* Faixa compacta de soltar arquivos */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -1623,213 +1616,136 @@ export default function FilaPage() {
             setIsUploadModalOpen(true);
           }}
           onClick={() => fileInputRef.current?.click()}
-          className={`border-2 border-dashed rounded-2xl p-4 sm:p-5 text-center cursor-pointer transition ${
+          className={`border border-dashed rounded-xl px-4 py-2.5 cursor-pointer transition flex items-center justify-center gap-2 text-xs ${
             isDraggingOver
-              ? "border-cyan-400 bg-cyan-950/40 ring-2 ring-cyan-400/50 scale-[1.005]"
-              : "border-slate-800 hover:border-slate-600 bg-slate-900/40 hover:bg-slate-900/70"
+              ? "border-cyan-400 bg-cyan-950/40 text-cyan-200"
+              : "border-slate-800 hover:border-slate-600 bg-slate-900/30 text-slate-400 hover:text-slate-200"
           }`}
         >
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-slate-800 text-cyan-400 flex items-center justify-center shrink-0">
-                <Upload className="w-5 h-5" />
-              </div>
-              <div className="text-left">
-                <p className="text-xs sm:text-sm font-semibold text-white">
-                  Solte arquivos STL/OBJ aqui para montar uma nova Mesa de Impressão
-                </p>
-                <p className="text-[11px] text-slate-400">
-                  Cada envio agrupa os arquivos na mesa da impressora · Clique para selecionar
-                </p>
-              </div>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              className="bg-white hover:bg-slate-200 text-slate-950 font-bold text-xs h-8 px-3.5 gap-1.5 shrink-0"
-              onClick={(e) => {
-                e.stopPropagation();
-                fileInputRef.current?.click();
-              }}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Selecionar Arquivos
-            </Button>
-          </div>
+          <Upload className="w-4 h-4 text-cyan-400 shrink-0" />
+          <span className="font-medium">Solte STLs aqui ou clique para montar nova mesa</span>
         </div>
 
-        {/* ==================================================================== */}
-        {/* PAINEL AO VIVO: MÁQUINAS DO LABORATÓRIO — STATUS EM TEMPO REAL */}
-        {/* ==================================================================== */}
-        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-cyan-950/80 border border-cyan-800/60 text-cyan-400 flex items-center justify-center">
-                <Printer className="w-4 h-4" />
-              </div>
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-white">
-                  Impressoras
-                </h2>
-                <p className="text-[11px] text-slate-400">
-                  O que cada máquina está rodando agora.
-                </p>
-              </div>
-            </div>
+        {/* PAINEL DE IMPRESSORAS */}
+        <div className="bg-slate-900/60 border border-slate-800 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <Printer className="w-4 h-4 text-cyan-400" />
+              Impressoras
+            </h2>
 
-            <div className="flex items-center gap-2 self-start sm:self-auto">
-              <span className="text-xs px-2.5 py-1 rounded-md bg-cyan-950/60 border border-cyan-800/60 text-cyan-300 font-semibold">
-                {printerStatusMap.filter((m) => m.activeGroup).length} em produção
+            <div className="flex items-center gap-1.5 text-[11px]">
+              <span className="px-2 py-0.5 rounded-full bg-cyan-950/70 border border-cyan-800/60 text-cyan-300 font-semibold">
+                {printerStatusMap.filter((m) => m.activeGroup).length} imprimindo
               </span>
-              <span className="text-xs px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-300">
-                {printerStatusMap.filter((m) => !m.activeGroup).length} disponíveis
+              <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                {printerStatusMap.filter((m) => !m.activeGroup).length} livres
               </span>
             </div>
           </div>
 
           {/* Grid de Impressoras */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {printerStatusMap.map(({ printer, activeGroup, activeRun }) => {
               const isPrinting = Boolean(activeGroup);
 
               return (
                 <div
                   key={printer.id}
-                  className={`rounded-xl border p-4 flex flex-col justify-between transition ${
+                  className={`rounded-xl border p-3.5 flex flex-col justify-between transition ${
                     isPrinting
-                      ? "bg-gradient-to-b from-slate-900 to-slate-900/90 border-cyan-500/60 shadow-lg shadow-cyan-950/30 ring-1 ring-cyan-500/30"
+                      ? "bg-slate-900 border-cyan-500/60 shadow-md shadow-cyan-950/25"
                       : "bg-slate-900/40 border-slate-800/80 hover:border-slate-700"
                   }`}
                 >
-                  {/* Topo do Card da Impressora */}
                   <div>
-                    <div className="flex items-start justify-between gap-2 mb-2">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-white flex items-center gap-1.5 truncate">
-                          <Printer className="w-4 h-4 text-cyan-400 shrink-0" />
-                          {printer.name}
-                        </h3>
-                        <p className="text-[11px] text-slate-400 truncate">
+                        <h3 className="text-sm font-bold text-white truncate">{printer.name}</h3>
+                        <p className="text-[11px] text-slate-500 truncate">
                           {printer.brand} {printer.model}
                         </p>
                       </div>
 
                       {isPrinting ? (
-                        <span className="text-[10px] font-bold text-cyan-300 bg-cyan-950 border border-cyan-700 rounded-md px-2 py-0.5 flex items-center gap-1 shrink-0">
-                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
-                          IMPRIMINDO
+                        <span className="text-[10px] font-bold text-cyan-300 bg-cyan-950 border border-cyan-700 rounded-full px-2 py-0.5 flex items-center gap-1 shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                          Imprimindo
                         </span>
                       ) : (
-                        <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-950/70 border border-emerald-800 rounded-md px-2 py-0.5 flex items-center gap-1 shrink-0">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                          DISPONÍVEL
+                        <span className="text-[10px] font-semibold text-emerald-400 bg-emerald-950/70 border border-emerald-800 rounded-full px-2 py-0.5 shrink-0">
+                          Livre
                         </span>
                       )}
                     </div>
 
-                    {/* Conteúdo do Card */}
                     {isPrinting && activeGroup ? (
-                      <div className="space-y-2.5 mt-3 pt-2.5 border-t border-slate-800/80">
+                      <div className="space-y-2 mt-2.5 pt-2.5 border-t border-slate-800/80">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold text-white flex items-center gap-1 truncate">
-                            <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                            {activeGroup.title}
+                          <span className="font-semibold text-white truncate">
+                            {activeGroup.title} ({activeGroup.items.length})
                           </span>
                           <span className="text-[11px] text-slate-400 font-mono shrink-0">
                             {formatElapsed(activeRun?.started_at || activeGroup.createdAt)}
                           </span>
                         </div>
 
-                        {/* Lista de Modelos na Mesa */}
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <p className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
-                              Modelos na Mesa ({activeGroup.items.length}):
-                            </p>
-                            {activeRun && (
-                              <span className="text-[10px] text-slate-400 font-semibold">
-                                Ordem {activeRun.run_code}
-                              </span>
-                            )}
-                          </div>
+                        <div className="space-y-1 max-h-[130px] overflow-y-auto pr-0.5">
+                          {activeGroup.items.map((card) => {
+                            const isFailed = card.status === "FALHOU";
+                            const isConcluded = card.status === "CONCLUIDO";
 
-                          <div className="space-y-1 max-h-[140px] overflow-y-auto pr-1">
-                            {activeGroup.items.map((card) => {
-                              const isFailed = card.status === "FALHOU";
-                              const isConcluded = card.status === "CONCLUIDO";
+                            return (
+                              <div
+                                key={card.id}
+                                className={`flex items-center justify-between gap-1.5 text-xs px-2 py-1 rounded-lg border transition ${
+                                  isFailed
+                                    ? "bg-rose-950/40 border-rose-800/60 text-rose-200"
+                                    : isConcluded
+                                    ? "bg-emerald-950/30 border-emerald-900/40 text-emerald-200"
+                                    : "bg-slate-950/60 border-slate-800 text-slate-200"
+                                }`}
+                              >
+                                <span className="font-semibold text-white truncate min-w-0 flex-1" title={`${card.patient_code} · ${card.clinic_name}`}>
+                                  {card.patient_code}
+                                </span>
 
-                              return (
-                                <div
-                                  key={card.id}
-                                  className={`flex items-center justify-between gap-1.5 text-xs p-1.5 rounded-lg border transition ${
-                                    isFailed
-                                      ? "bg-rose-950/40 border-rose-800/60 text-rose-200"
-                                      : isConcluded
-                                      ? "bg-emerald-950/30 border-emerald-900/40 text-emerald-200"
-                                      : "bg-slate-950/60 border-slate-800 text-slate-200"
-                                  }`}
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5 truncate">
-                                      <span className="font-bold text-white truncate">
-                                        {card.patient_code}
-                                      </span>
-                                      <span className="text-[11px] text-slate-400 truncate">
-                                        · {card.clinic_name}
-                                      </span>
-                                    </div>
-                                    <p className="text-[10px] text-slate-400 truncate">
-                                      {LAB_WORK_TYPE_LABELS[card.work_type] || card.work_type}
-                                    </p>
-                                  </div>
-
-                                  <div className="flex items-center gap-1 shrink-0">
-                                    {isFailed ? (
-                                      <span className="text-[9px] font-bold text-rose-300 bg-rose-950 border border-rose-700 rounded px-1.5 py-0.5">
-                                        FALHOU
-                                      </span>
-                                    ) : isConcluded ? (
-                                      <span className="text-[9px] font-bold text-emerald-300 bg-emerald-950 border border-emerald-800 rounded px-1.5 py-0.5">
-                                        CONCLUÍDO
-                                      </span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setCardToFail(card);
-                                          setCardFailReason("");
-                                        }}
-                                        className="text-[10px] font-semibold text-rose-300 hover:text-white bg-rose-950/60 hover:bg-rose-900 border border-rose-800/80 rounded px-1.5 py-0.5 transition"
-                                        title="Marcar falha apenas neste modelo (vira prioridade para próxima mesa)"
-                                      >
-                                        Falhou
-                                      </button>
-                                    )}
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {isFailed ? (
+                                    <span className="text-[9px] font-bold text-rose-300">Falhou</span>
+                                  ) : isConcluded ? (
+                                    <span className="text-[9px] font-bold text-emerald-300">OK</span>
+                                  ) : (
                                     <button
                                       type="button"
-                                      onClick={() => setCardToDelete(card)}
-                                      className="p-1 text-slate-500 hover:text-rose-400 hover:bg-slate-800 rounded transition"
-                                      title="Apagar este arquivo da mesa e da fila"
+                                      onClick={() => {
+                                        setCardToFail(card);
+                                        setCardFailReason("");
+                                      }}
+                                      className="text-[10px] font-semibold text-rose-300 hover:text-white bg-rose-950/60 hover:bg-rose-900 border border-rose-800/80 rounded px-1.5 py-0.5 transition"
+                                      title="Marcar falha neste modelo"
                                     >
-                                      <Trash2 className="w-3 h-3" />
+                                      Falhou
                                     </button>
-                                  </div>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setCardToDelete(card)}
+                                    className="p-0.5 text-slate-500 hover:text-rose-400 rounded transition"
+                                    title="Apagar"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
                                 </div>
-                              );
-                            })}
-                          </div>
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
-                    ) : (
-                      <div className="py-5 text-center">
-                        <p className="text-xs text-slate-400">
-                          Nenhuma mesa rodando nesta impressora no momento.
-                        </p>
-                      </div>
-                    )}
+                    ) : null}
                   </div>
 
-                  {/* Rodapé / Ações da Impressora */}
+                  {/* Ações da Impressora */}
                   <div className="pt-3 mt-3 border-t border-slate-800/80">
                     {isPrinting && activeGroup ? (
                       <div className="flex items-center gap-2">
@@ -1837,10 +1753,10 @@ export default function FilaPage() {
                           type="button"
                           size="sm"
                           onClick={() => handleFinishBatch(activeGroup.batchId || null, printer.id)}
-                          className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-8 rounded-lg gap-1 shadow"
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs h-8 rounded-lg gap-1"
                         >
                           <Check className="w-3.5 h-3.5" />
-                          Concluir Mesa
+                          Concluir
                         </Button>
                         <Button
                           type="button"
@@ -1851,24 +1767,21 @@ export default function FilaPage() {
                             setFailReasonWhole("");
                           }}
                           className="border-rose-800/80 text-rose-300 hover:bg-rose-950/60 text-xs h-8 rounded-lg px-2.5"
-                          title="Marcar mesa inteira como falha (modelos viram prioridade)"
+                          title="Marcar falha na mesa inteira"
                         >
                           <XCircle className="w-3.5 h-3.5" />
-                          Falhou
                         </Button>
                       </div>
                     ) : isPrinting && !activeGroup ? (
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => handleReleasePrinterDirectly(printer.id)}
-                          className="flex-1 bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs h-8 rounded-lg gap-1 shadow"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          Liberar Impressora
-                        </Button>
-                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={() => handleReleasePrinterDirectly(printer.id)}
+                        className="w-full bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs h-8 rounded-lg gap-1"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Liberar
+                      </Button>
                     ) : (
                       <Button
                         type="button"
@@ -1880,10 +1793,10 @@ export default function FilaPage() {
                           );
                           setSelectedBatchForFreePrinter(readyBatch?.batchId || "");
                         }}
-                        className="w-full bg-white hover:bg-slate-200 text-slate-950 font-bold text-xs h-8 rounded-lg gap-1.5 shadow"
+                        className="w-full bg-white hover:bg-slate-200 text-slate-950 font-bold text-xs h-8 rounded-lg gap-1.5"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        Carregar Mesa da Fila
+                        Carregar Mesa
                       </Button>
                     )}
                   </div>
@@ -1893,124 +1806,54 @@ export default function FilaPage() {
           </div>
         </div>
 
-        {/* 4 Grandes Abas de Visão do Operador */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <button
-            type="button"
-            onClick={() => setViewTab("FILA")}
-            className={`p-3 rounded-xl border text-left transition flex items-center justify-between ${
-              viewTab === "FILA"
-                ? "bg-slate-800/90 border-cyan-500/60 ring-1 ring-cyan-500/40"
-                : "bg-slate-900/50 border-slate-800 hover:border-slate-700"
-            }`}
-          >
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-slate-500" />
-                Mesas na Fila
-              </p>
-              <p className="text-base font-bold text-white mt-0.5">
-                {tabCounts.fila} {tabCounts.fila === 1 ? "mesa" : "mesas"}
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setViewTab("IMPRIMINDO")}
-            className={`p-3 rounded-xl border text-left transition flex items-center justify-between ${
-              viewTab === "IMPRIMINDO"
-                ? "bg-slate-800/90 border-cyan-400/80 ring-1 ring-cyan-400/50"
-                : "bg-slate-900/50 border-slate-800 hover:border-slate-700"
-            }`}
-          >
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                {tabCounts.imprimindo > 0 ? (
-                  <span className="relative flex h-2 w-2">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-cyan-400"></span>
-                  </span>
-                ) : (
-                  <Printer className="w-3.5 h-3.5 text-slate-500" />
-                )}
-                Em Impressão
-              </p>
-              <p className="text-base font-bold text-white mt-0.5">
-                {tabCounts.imprimindo} {tabCounts.imprimindo === 1 ? "mesa" : "mesas"}
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setViewTab("TODAS")}
-            className={`p-3 rounded-xl border text-left transition flex items-center justify-between ${
-              viewTab === "TODAS"
-                ? "bg-slate-800/90 border-cyan-500/60 ring-1 ring-cyan-500/40"
-                : "bg-slate-900/50 border-slate-800 hover:border-slate-700"
-            }`}
-          >
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <LayoutGrid className="w-3.5 h-3.5 text-slate-500" />
-                Todas as Mesas
-              </p>
-              <p className="text-base font-bold text-white mt-0.5">
-                {tabCounts.todas} {tabCounts.todas === 1 ? "mesa" : "mesas"}
-              </p>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setViewTab("CONCLUIDAS")}
-            className={`p-3 rounded-xl border text-left transition flex items-center justify-between ${
-              viewTab === "CONCLUIDAS"
-                ? "bg-slate-800/90 border-emerald-500/60 ring-1 ring-emerald-500/40"
-                : "bg-slate-900/50 border-slate-800 hover:border-slate-700"
-            }`}
-          >
-            <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-                Concluídas
-              </p>
-              <p className="text-base font-bold text-white mt-0.5">
-                {tabCounts.concluidas} {tabCounts.concluidas === 1 ? "mesa" : "mesas"}
-              </p>
-            </div>
-          </button>
+        {/* Abas compactas */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {[
+            { id: "FILA" as const, label: "Fila", count: tabCounts.fila },
+            { id: "IMPRIMINDO" as const, label: "Imprimindo", count: tabCounts.imprimindo },
+            { id: "TODAS" as const, label: "Todas", count: tabCounts.todas },
+            { id: "CONCLUIDAS" as const, label: "Concluídas", count: tabCounts.concluidas },
+          ].map((t) => {
+            const active = viewTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setViewTab(t.id)}
+                className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition flex items-center gap-1.5 shrink-0 border ${
+                  active
+                    ? "bg-white text-slate-950 border-white"
+                    : "bg-slate-900/60 text-slate-300 border-slate-800 hover:border-slate-700 hover:text-white"
+                }`}
+              >
+                <span>{t.label}</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                    active ? "bg-slate-900/15 text-slate-950" : "bg-slate-800 text-slate-400"
+                  }`}
+                >
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
-        {/* Banner de Prioridade Máxima: Falhas aguardando próxima mesa */}
+        {/* Alerta compacto de falhas pendentes */}
         {!isLoading && failedPendingCount > 0 && (
-          <div className="bg-rose-950/40 border border-rose-800/60 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-900/80 text-rose-300 flex items-center justify-center shrink-0 mt-0.5">
-                <AlertTriangle className="w-5 h-5 text-rose-300" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-xs sm:text-sm font-bold text-white">
-                    {failedPendingCount} arquivo(s) com falha aguardando reimpressão
-                  </h3>
-                  <Badge variant="outline" className="bg-rose-900/80 text-rose-200 border-rose-600 font-bold text-[10px]">
-                    PRIORIDADE
-                  </Badge>
-                </div>
-                <p className="text-xs text-rose-200/80 mt-0.5">
-                  Estes modelos falharam na impressora e entram como prioridade urgente na próxima mesa de impressão.
-                </p>
-              </div>
-            </div>
+          <div className="bg-rose-950/40 border border-rose-800/60 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              {failedPendingCount} falha(s) aguardando reimpressão
+            </span>
             <Button
               type="button"
+              size="sm"
               onClick={handleCollectFailed}
-              className="bg-rose-500 hover:bg-rose-400 text-slate-950 font-bold text-xs h-9 px-4 shrink-0 shadow-md gap-1.5"
+              className="bg-rose-500 hover:bg-rose-400 text-slate-950 font-bold text-xs h-8 px-3 rounded-full gap-1.5"
             >
-              <Layers className="w-4 h-4" />
-              Nova mesa com falhas
+              <Layers className="w-3.5 h-3.5" />
+              Criar mesa com falhas
             </Button>
           </div>
         )}
@@ -2114,45 +1957,6 @@ export default function FilaPage() {
           )}
         </div>
 
-        {/* Andamento das impressões na máquina — ordens ativas */}
-        {!isLoading && activeRuns.length > 0 && viewTab === "IMPRIMINDO" && (
-          <div className="bg-slate-900/60 border border-cyan-800/60 rounded-xl p-3">
-            <div className="flex items-center justify-between px-1 pb-2">
-              <h2 className="text-xs font-semibold text-cyan-300 flex items-center gap-2">
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-cyan-400 opacity-60"></span>
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-cyan-400"></span>
-                </span>
-                Executando na Impressora ({activeRuns.length})
-              </h2>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1">
-              {activeRuns.map((run) => (
-                <div
-                  key={run.id}
-                  className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-left"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono text-sm font-bold text-white">
-                      {run.run_code}
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      {formatElapsed(run.started_at)}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-300 mt-1 flex items-center gap-1.5 font-medium">
-                    <Printer className="w-3.5 h-3.5 text-cyan-400" />
-                    {run.printer_name}
-                  </p>
-                  <div className="pt-2 mt-2 border-t border-slate-800/80 text-[11px] text-slate-400">
-                    <span>{run.items_count} arquivo(s) na mesa</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Estado vazio */}
         {isLoading ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -2235,14 +2039,14 @@ export default function FilaPage() {
                     <div className="px-3.5 py-1.5 bg-cyan-500/20 border-b border-cyan-500/40 flex items-center justify-between gap-2 text-[11px] font-bold text-cyan-200 flex-wrap">
                       <span className="flex items-center gap-1.5">
                         <ScanLine className="w-3.5 h-3.5 text-cyan-300" />
-                        Mesa bipada pelo QR Code
+                        QR bipado
                       </span>
                       <span className="text-cyan-100">
                         {group.isPrinting
-                          ? "Bipe novamente para FINALIZAR e liberar a impressora"
+                          ? "Bipe de novo → Finalizar"
                           : group.derived === "CONCLUIDO"
-                          ? "Impressão já finalizada"
-                          : "Bipe novamente para escolher a resina e INICIAR impressão"}
+                          ? "Finalizada"
+                          : "Bipe de novo → Escolher resina"}
                       </span>
                     </div>
                   )}
@@ -2511,10 +2315,10 @@ export default function FilaPage() {
                                   )}
                                 </div>
 
-                                <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-2 flex-wrap">
-                                  <span>Clínica: <strong>{card.clinic_name}</strong></span>
+                                <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-medium text-slate-300">{card.clinic_name}</span>
                                   <span>·</span>
-                                  <span>Tipo: <strong>{LAB_WORK_TYPE_LABELS[card.work_type] || card.work_type}</strong></span>
+                                  <span>{LAB_WORK_TYPE_LABELS[card.work_type] || card.work_type}</span>
                                   {card.material && (
                                     <>
                                       <span>·</span>
@@ -2522,14 +2326,6 @@ export default function FilaPage() {
                                     </>
                                   )}
                                 </div>
-
-                                <p
-                                  className="text-[11px] text-slate-500 font-mono truncate mt-0.5 flex items-center gap-1.5"
-                                  title={card.file_name}
-                                >
-                                  <FileText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                                  {card.file_name}
-                                </p>
 
                                 {card.last_failure_reason && (
                                   <p className="text-[11px] text-rose-300 bg-rose-950/40 border border-rose-900/60 rounded-md px-2 py-1 mt-1.5 inline-block">
@@ -2683,22 +2479,9 @@ export default function FilaPage() {
             }
             setIsUploadModalOpen(open);
           }}
-          title="Montar Mesa de Impressão 3D"
+          title="Nova Mesa"
         >
           <div className="space-y-4 max-h-[82vh] overflow-y-auto pr-1">
-            {/* Aviso de Modo Bancada / Arquivos Locais */}
-            <div className="bg-cyan-950/40 border border-cyan-800/80 rounded-xl p-3 flex items-start gap-2.5">
-              <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-              <div className="text-xs">
-                <p className="font-bold text-cyan-200">
-                  Modo Bancada: Zero Upload Pesado
-                </p>
-                <p className="text-cyan-300/80 mt-0.5">
-                  Os arquivos 3D (.stl) permanecem seguros no seu computador/Drive. O sistema lê apenas os nomes dos arquivos para preencher automaticamente o Doutor/Clínica e Paciente de cada modelo da mesa.
-                </p>
-              </div>
-            </div>
-
             {/* ÁREA DE DRAG AND DROP */}
             <div
               onDragOver={(e) => e.preventDefault()}
@@ -2707,7 +2490,7 @@ export default function FilaPage() {
                 handleFilesSelected(e.dataTransfer.files);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className="border-2 border-dashed border-slate-700 hover:border-cyan-400 bg-slate-900/60 hover:bg-slate-900 rounded-2xl p-5 text-center cursor-pointer transition group"
+              className="border-2 border-dashed border-slate-700 hover:border-cyan-400 bg-slate-900/60 hover:bg-slate-900 rounded-2xl p-4 text-center cursor-pointer transition group"
             >
               <input
                 ref={fileInputRef}
@@ -2717,56 +2500,45 @@ export default function FilaPage() {
                 onChange={(e) => handleFilesSelected(e.target.files)}
                 className="hidden"
               />
-              <div className="w-10 h-10 rounded-full bg-slate-800 text-cyan-400 group-hover:scale-110 flex items-center justify-center mx-auto mb-2 transition">
-                <Upload className="w-5 h-5" />
+              <div className="w-9 h-9 rounded-full bg-slate-800 text-cyan-400 group-hover:scale-110 flex items-center justify-center mx-auto mb-1.5 transition">
+                <Upload className="w-4 h-4" />
               </div>
               <h4 className="text-xs sm:text-sm font-semibold text-white">
-                Arraste seus arquivos STL da pasta da clínica aqui ou clique para selecionar
+                Arraste os STLs aqui ou clique
               </h4>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Suporta múltiplos arquivos simultâneos (.stl, .obj, .3mf)
-              </p>
             </div>
 
             {/* Configurações Rápidas da Mesa */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="text-xs font-semibold text-white block mb-1">
-                    Nome da Mesa
-                  </label>
-                  <input
-                    type="text"
-                    value={newMesaName}
-                    onChange={(e) => setNewMesaName(e.target.value)}
-                    placeholder={`Mesa #${batches.length + 1}`}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 text-xs font-medium"
-                  />
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Identificação da mesa montada no Halot Box ou ChiTuBox.
-                  </p>
-                </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">
+                  Nome da Mesa
+                </label>
+                <input
+                  type="text"
+                  value={newMesaName}
+                  onChange={(e) => setNewMesaName(e.target.value)}
+                  placeholder={`Mesa #${batches.length + 1}`}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 text-xs font-medium"
+                />
+              </div>
 
-                <div>
-                  <label className="text-xs font-semibold text-white block mb-1">
-                    Impressora da Mesa (Opcional)
-                  </label>
-                  <select
-                    value={newMesaPrinterId}
-                    onChange={(e) => setNewMesaPrinterId(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-cyan-400 text-xs"
-                  >
-                    <option value="">Apenas salvar na Fila (escolher impressora depois)</option>
-                    {printers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.brand} {p.model})
-                      </option>
-                    ))}
-                  </select>
-                  <p className="text-[10px] text-slate-400 mt-1">
-                    Se escolher a impressora agora, a mesa já entra em impressão imediatamente.
-                  </p>
-                </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-300 block mb-1">
+                  Impressora (opcional)
+                </label>
+                <select
+                  value={newMesaPrinterId}
+                  onChange={(e) => setNewMesaPrinterId(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-cyan-400 text-xs"
+                >
+                  <option value="">Salvar na Fila</option>
+                  {printers.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.brand} {p.model})
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 

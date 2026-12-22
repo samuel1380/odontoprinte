@@ -43,29 +43,29 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
       group: "Principal",
       items: [
         {
-          title: "Início (Dashboard)",
+          title: "Início",
           href: "/dashboard",
           icon: LayoutDashboard,
         },
         {
-          title: "Fila de Impressão 3D",
+          title: "Fila",
           href: "/fila",
           icon: ListOrdered,
         },
         {
-          title: "Montagem de Mesa",
+          title: "Montagem",
           href: "/montagem",
           icon: LayoutGrid,
         },
         {
-          title: "Adicionar Suportes",
+          title: "Suportes",
           href: "/suportes",
           icon: Anchor,
         },
       ],
     },
     {
-      group: "Equipamentos & Materiais",
+      group: "Equipamentos",
       items: [
         {
           title: "Impressoras",
@@ -85,10 +85,10 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
       ],
     },
     {
-      group: "Administração",
+      group: "Admin",
       items: [
         {
-          title: "Histórico Completo",
+          title: "Histórico",
           href: "/historico",
           icon: History,
           roles: ["ADMIN"],
@@ -212,18 +212,13 @@ export function Sidebar({ isOpen = false, onClose }: SidebarProps) {
           })}
         </div>
 
-        {/* Footer / Lab Station Status */}
-        <div className="border-t border-slate-800 p-3.5 bg-slate-950/40">
-          <div className="rounded-2xl border border-slate-800 bg-[#0F172A] p-2.5 shadow-sm flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
-              <span className="text-xs font-semibold text-slate-200">Laboratório Online</span>
-            </div>
-            <span className="text-[10px] font-medium text-slate-400 bg-slate-800 px-2 py-0.5 rounded-full">
-              Bancada
-            </span>
-          </div>
-          <p className="text-center text-[9px] text-slate-600 mt-1.5 font-mono">v{APP_VERSION}</p>
+        {/* Rodapé discreto */}
+        <div className="border-t border-slate-800/80 px-4 py-2.5 flex items-center justify-between text-[10px] text-slate-500">
+          <span className="flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            Online
+          </span>
+          <span className="font-mono">v{APP_VERSION}</span>
         </div>
       </aside>
     </>

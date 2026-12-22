@@ -68,15 +68,15 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
       {/* Right: Theme, Status & User Profile */}
       <div className="flex items-center gap-2.5 sm:gap-3">
         <ThemeToggle />
-        {/* Status Operacional do Sistema */}
+        {/* Indicador discreto de sincronização */}
         <div
-          className="hidden sm:flex items-center gap-2 rounded-full border border-slate-800 bg-[#0F172A] px-3.5 py-1 text-xs text-slate-300 shadow-sm"
+          className="hidden sm:flex items-center gap-1.5 rounded-full border border-slate-800 bg-[#0F172A] px-2.5 py-1 text-[11px] text-slate-300"
           title={
             !isSupabaseConnected
-              ? "Sem banco configurado: cada aparelho vê só os próprios dados"
+              ? "Offline (dados locais)"
               : realtimeLive
-              ? "Conectado em tempo real: mudanças de outros aparelhos aparecem sozinhas"
-              : "Tentando tempo real: atualizando a cada 30 segundos"
+              ? "Sincronizado em tempo real"
+              : "Sincronizando..."
           }
         >
           <span className="relative flex h-2 w-2">
@@ -93,12 +93,8 @@ export function Topbar({ onOpenMobileMenu }: TopbarProps) {
               }`}
             ></span>
           </span>
-          <span className="font-medium text-slate-200">
-            {!isSupabaseConnected
-              ? "Só neste aparelho"
-              : realtimeLive
-              ? "Tempo real"
-              : "Sincronizando…"}
+          <span className="font-medium text-slate-300">
+            {!isSupabaseConnected ? "Local" : realtimeLive ? "Online" : "Sinc..."}
           </span>
         </div>
 

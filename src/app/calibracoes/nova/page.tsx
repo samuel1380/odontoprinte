@@ -245,8 +245,8 @@ function NovaCalibracaoContent() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
+      {/* Header limpo */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
         <div className="flex items-center gap-3">
           <Button
             variant="ghost"
@@ -257,27 +257,14 @@ function NovaCalibracaoContent() {
             <ArrowLeft className="w-4 h-4" />
             Voltar
           </Button>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              Calibração de Resina
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Protocolo técnico e validação dimensional.
-            </p>
-          </div>
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            Nova Calibração
+          </h1>
         </div>
 
         <Badge variant="secondary" className="font-mono text-xs px-3 py-1 font-bold">
-          Calibração #{calibrationNumber}
+          #{calibrationNumber} · Alvo 9,99–10,01 mm
         </Badge>
-      </div>
-
-      {/* Rules Banner */}
-      <div className="p-3.5 rounded-2xl bg-[#0F172A] border border-slate-800 text-xs text-slate-300 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Info className="w-4 h-4 text-cyan-400 shrink-0" />
-          <span>Hexágono alvo: <strong className="text-white">9,99 mm a 10,01 mm</strong> com linhas e números visíveis.</span>
-        </div>
       </div>
 
       {/* Setup Form */}

@@ -81,7 +81,7 @@ export default function DashboardPage() {
     return `há ${h} h${mins % 60 ? ` ${mins % 60} min` : ""} imprimindo`;
   };
 
-  const visibleActivities = showAll ? activities : activities.slice(0, 10);
+  const visibleActivities = showAll ? activities : activities.slice(0, 6);
 
   const kindStyle: Record<ActivityItem["kind"], string> = {
     added: "bg-emerald-950/80 text-emerald-300 border border-emerald-800/50",
@@ -115,24 +115,26 @@ export default function DashboardPage() {
 
   return (
     <AppShell>
-      <div className="space-y-6">
-        {/* Header with Title */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-              Painel Principal
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Acompanhamento em tempo real da esteira 3D e dos equipamentos.
-            </p>
-          </div>
+      <div className="space-y-5">
+        {/* Header limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
+            Início
+          </h1>
 
-          {/* Ações Rápidas */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* 2 Ações Principais */}
+          <div className="flex items-center gap-2">
+            <Link href="/montagem">
+              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#0F172A] border border-slate-700 text-slate-200 text-xs font-semibold hover:bg-slate-800 hover:text-white transition">
+                <Layers className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Montar Mesa</span>
+              </div>
+            </Link>
+
             <Link href="/fila">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white text-slate-950 text-xs font-semibold hover:bg-slate-200 transition shadow-sm">
+              <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white text-slate-950 text-xs font-bold hover:bg-slate-200 transition shadow-sm">
                 <ListOrdered className="w-3.5 h-3.5 text-slate-950" />
-                <span>Fila de Impressão</span>
+                <span>Fila</span>
                 {metrics && metrics.items_in_queue > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full bg-cyan-500 text-slate-950 text-[10px] font-bold">
                     {metrics.items_in_queue}
@@ -140,112 +142,103 @@ export default function DashboardPage() {
                 )}
               </div>
             </Link>
-
-            <Link href="/montagem">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0F172A] border border-slate-800 text-slate-300 text-xs font-medium hover:bg-slate-800 hover:text-white transition">
-                <Layers className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Montagem de Mesa</span>
-              </div>
-            </Link>
-
-            <Link href="/impressoras">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0F172A] border border-slate-800 text-slate-300 text-xs font-medium hover:bg-slate-800 hover:text-white transition">
-                <Printer className="w-3.5 h-3.5 text-slate-400" />
-                <span>Impressoras</span>
-              </div>
-            </Link>
-
-            <Link href="/resinas">
-              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0F172A] border border-slate-800 text-slate-300 text-xs font-medium hover:bg-slate-800 hover:text-white transition">
-                <FlaskConical className="w-3.5 h-3.5 text-slate-400" />
-                <span>Resinas</span>
-              </div>
-            </Link>
           </div>
         </div>
 
-        {/* Metric Cards - 4 KPIs Essenciais */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <Card className="p-4 sm:p-5 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
-              <span>Impressoras Prontas</span>
-              <Printer className="w-4 h-4 text-slate-400" />
-            </div>
-            <div className="mt-3">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                {isLoading ? <Skeleton className="h-8 w-12 bg-slate-800" /> : metrics?.printers_available}
+        {/* 4 KPIs Limpos */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <Link href="/impressoras">
+            <Card className="p-4 flex flex-col justify-between hover:border-slate-700 transition">
+              <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
+                <span>Impressoras</span>
+                <Printer className="w-4 h-4 text-slate-400" />
               </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                {isLoading ? "Carregando..." : `${(metrics?.printers_available || 0) + (metrics?.printers_blocked || 0)} no parque`}
-              </p>
-            </div>
-          </Card>
+              <div className="mt-2 flex items-baseline gap-2">
+                <div className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                  {isLoading ? <Skeleton className="h-8 w-10 bg-slate-800" /> : metrics?.printers_available}
+                </div>
+                {!isLoading && (
+                  <span className="text-[11px] text-slate-500">
+                    / {(metrics?.printers_available || 0) + (metrics?.printers_blocked || 0)} livres
+                  </span>
+                )}
+              </div>
+            </Card>
+          </Link>
 
-          <Card className="p-4 sm:p-5 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
-              <span>Fila de Espera</span>
-              <ListOrdered className="w-4 h-4 text-cyan-400" />
-            </div>
-            <div className="mt-3">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-cyan-400">
-                {isLoading ? <Skeleton className="h-8 w-12 bg-slate-800" /> : metrics?.items_in_queue}
+          <Link href="/fila">
+            <Card className="p-4 flex flex-col justify-between hover:border-slate-700 transition">
+              <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
+                <span>Na Fila</span>
+                <ListOrdered className="w-4 h-4 text-cyan-400" />
               </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                {isLoading ? "Carregando..." : (metrics?.reprints_pending || 0) > 0 ? `${metrics?.reprints_pending} reimpressões prioritárias` : "Modelos aguardando"}
-              </p>
-            </div>
-          </Card>
+              <div className="mt-2 flex items-baseline gap-2">
+                <div className="text-2xl sm:text-3xl font-bold tracking-tight text-cyan-400">
+                  {isLoading ? <Skeleton className="h-8 w-10 bg-slate-800" /> : metrics?.items_in_queue}
+                </div>
+                {!isLoading && (metrics?.reprints_pending || 0) > 0 && (
+                  <span className="text-[11px] text-amber-400 font-semibold">
+                    {metrics?.reprints_pending} reimp.
+                  </span>
+                )}
+              </div>
+            </Card>
+          </Link>
 
-          <Card className="p-4 sm:p-5 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
-              <span>Concluídos Hoje</span>
-              <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-            </div>
-            <div className="mt-3">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-emerald-400">
-                {isLoading ? <Skeleton className="h-8 w-12 bg-slate-800" /> : metrics?.items_completed_today}
+          <Link href="/fila">
+            <Card className="p-4 flex flex-col justify-between hover:border-slate-700 transition">
+              <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
+                <span>Hoje</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
               </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                {isLoading ? "Carregando..." : `${metrics?.items_printing || 0} em impressão`}
-              </p>
-            </div>
-          </Card>
+              <div className="mt-2 flex items-baseline gap-2">
+                <div className="text-2xl sm:text-3xl font-bold tracking-tight text-emerald-400">
+                  {isLoading ? <Skeleton className="h-8 w-10 bg-slate-800" /> : metrics?.items_completed_today}
+                </div>
+                {!isLoading && (metrics?.items_printing || 0) > 0 && (
+                  <span className="text-[11px] text-slate-400">
+                    · {metrics?.items_printing} impr.
+                  </span>
+                )}
+              </div>
+            </Card>
+          </Link>
 
-          <Card className="p-4 sm:p-5 flex flex-col justify-between">
-            <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
-              <span>Resinas Calibradas</span>
-              <FlaskConical className="w-4 h-4 text-slate-400" />
-            </div>
-            <div className="mt-3">
-              <div className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
-                {isLoading ? <Skeleton className="h-8 w-12 bg-slate-800" /> : metrics?.resins_calibrated}
+          <Link href="/resinas">
+            <Card className="p-4 flex flex-col justify-between hover:border-slate-700 transition">
+              <div className="flex items-center justify-between text-xs text-slate-400 font-medium">
+                <span>Resinas</span>
+                <FlaskConical className="w-4 h-4 text-slate-400" />
               </div>
-              <p className="text-[11px] text-slate-500 mt-1">
-                Lotes aptos para produção
-              </p>
-            </div>
-          </Card>
+              <div className="mt-2 flex items-baseline gap-2">
+                <div className="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+                  {isLoading ? <Skeleton className="h-8 w-10 bg-slate-800" /> : metrics?.resins_calibrated}
+                </div>
+                {!isLoading && (
+                  <span className="text-[11px] text-slate-500">calibradas</span>
+                )}
+              </div>
+            </Card>
+          </Link>
         </div>
 
         {/* O que está imprimindo */}
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-3">
-            <div>
-              <CardTitle className="text-base flex items-center gap-2">
-                <Printer className="w-4 h-4 text-cyan-400" />
-                Em Impressão Agora
-              </CardTitle>
-            </div>
+          <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <Printer className="w-4 h-4 text-cyan-400" />
+              Imprimindo Agora
+            </CardTitle>
             <Link href="/fila">
-              <Button variant="ghost" size="sm" className="text-xs gap-1 text-slate-300 hover:text-white rounded-full">
-                Ver fila
+              <Button variant="ghost" size="sm" className="text-xs gap-1 text-slate-300 hover:text-white rounded-full h-7">
+                Fila
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </Button>
             </Link>
           </CardHeader>
-          <CardContent className="space-y-2.5">
+          <CardContent className="space-y-2">
             {isLoading ? (
-              <Skeleton className="h-16 w-full rounded-xl bg-slate-800" />
+              <Skeleton className="h-14 w-full rounded-xl bg-slate-800" />
             ) : printing && printing.printing.length > 0 ? (
               printing.printing.map((run) => (
                 <Link
@@ -259,136 +252,105 @@ export default function DashboardPage() {
                       <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
                     </span>
                     <span className="font-mono text-sm font-bold text-white">
-                      Mesa {run.run_code}
+                      {run.printer_name}
+                    </span>
+                    <span className="text-xs text-slate-400 truncate">
+                      · {run.group_titles.length > 0 ? run.group_titles.join(" + ") : `Mesa ${run.run_code}`} ({run.items_count})
                     </span>
                     <span className="ml-auto shrink-0 text-[11px] text-slate-400">
                       {elapsed(run.started_at)}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-300 mt-1">
-                    {run.group_titles.length > 0
-                      ? run.group_titles.join(" + ")
-                      : "Pedido sem lote"}{" "}
-                    <span className="text-slate-500">
-                      · {run.printer_name} · {run.items_count} modelo(s)
-                    </span>
-                  </p>
                 </Link>
               ))
             ) : (
-              <p className="text-xs text-slate-500 py-2">
-                Nenhuma máquina imprimindo agora.{" "}
-                <Link href="/fila" className="text-slate-300 hover:text-white underline underline-offset-2">
-                  Monte um pedido na fila
-                </Link>
-                .
+              <p className="text-xs text-slate-500 py-1.5">
+                Nenhuma impressora em uso.
               </p>
             )}
 
-            {!isLoading && printing && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                <Link
-                  href="/fila"
-                  className="bg-slate-950/60 border border-slate-800 hover:border-slate-600 rounded-xl p-3 transition"
-                >
-                  <p className="text-[11px] text-slate-500">Aguardando na fila</p>
-                  <p className="text-sm font-semibold text-white mt-0.5">
-                    {printing.waitingGroups} pedido(s) · {printing.waitingModels} modelo(s)
-                  </p>
-                </Link>
-                <Link
-                  href="/fila"
-                  className={`rounded-xl p-3 transition border ${
-                    printing.failedCount > 0
-                      ? "bg-amber-950/40 border-amber-900 hover:border-amber-700"
-                      : "bg-slate-950/60 border-slate-800 hover:border-slate-600"
-                  }`}
-                >
-                  <p className="text-[11px] text-slate-500">Prioridade da próxima impressão</p>
-                  <p className={`text-sm font-semibold mt-0.5 ${printing.failedCount > 0 ? "text-amber-200" : "text-white"}`}>
-                    {printing.failedCount > 0
-                      ? `${printing.failedCount} modelo(s) com falha`
-                      : "Nenhuma falha pendente"}
-                  </p>
-                </Link>
-              </div>
+            {!isLoading && printing && printing.failedCount > 0 && (
+              <Link
+                href="/fila"
+                className="flex items-center justify-between rounded-xl px-3 py-2 transition border bg-amber-950/40 border-amber-800/70 hover:border-amber-600 text-xs text-amber-200 font-semibold"
+              >
+                <span className="flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                  {printing.failedCount} falha(s) aguardando reimpressão
+                </span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </Link>
             )}
           </CardContent>
         </Card>
 
         {/* Atividades Recentes */}
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-3">
-            <div>
-              <CardTitle className="text-base flex items-center gap-2">
-                <Activity className="w-4 h-4 text-cyan-400" />
-                Atividades Recentes
-              </CardTitle>
-            </div>
+          <CardHeader className="flex flex-row items-center justify-between pb-2.5">
+            <CardTitle className="text-sm font-bold flex items-center gap-2">
+              <Activity className="w-4 h-4 text-cyan-400" />
+              Recentes
+            </CardTitle>
             <Link href="/historico">
-              <Button variant="ghost" size="sm" className="text-xs gap-1 text-slate-300 hover:text-white rounded-full">
-                Ver Histórico
+              <Button variant="ghost" size="sm" className="text-xs gap-1 text-slate-300 hover:text-white rounded-full h-7">
+                Histórico
                 <ArrowUpRight className="w-3.5 h-3.5" />
               </Button>
             </Link>
           </CardHeader>
           <CardContent>
             {isLoading ? (
-              <div className="space-y-3">
-                {[1, 2, 3, 4].map((i) => (
-                  <Skeleton key={i} className="h-10 w-full rounded-2xl bg-slate-800" />
+              <div className="space-y-2.5">
+                {[1, 2, 3].map((i) => (
+                  <Skeleton key={i} className="h-9 w-full rounded-xl bg-slate-800" />
                 ))}
               </div>
             ) : activities.length === 0 ? (
-              <div className="text-center py-8 text-xs text-slate-500">
-                Nenhuma atividade registrada até o momento.
+              <div className="text-center py-6 text-xs text-slate-500">
+                Sem atividades recentes.
               </div>
             ) : (
               <div>
-                <div className="divide-y divide-slate-800">
+                <div className="divide-y divide-slate-800/80">
                   {visibleActivities.map((act) => {
                     const row = (
-                      <div className="py-3 flex items-start justify-between gap-4 text-xs">
-                        <div className="flex items-start gap-3 min-w-0">
+                      <div className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2.5 min-w-0">
                           <div
-                            className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${kindStyle[act.kind]}`}
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full ${kindStyle[act.kind]}`}
                           >
                             <KindIcon kind={act.kind} />
                           </div>
 
-                          <div className="min-w-0">
-                            <div className="font-semibold text-white leading-snug">
-                              {act.title}
-                            </div>
+                          <div className="min-w-0 truncate">
+                            <span className="font-semibold text-white">{act.title}</span>
                             {act.detail && (
-                              <p className="text-slate-400 mt-0.5 text-[11px] leading-snug">
-                                {act.detail}
-                              </p>
+                              <span className="text-slate-400 ml-1.5 text-[11px]">· {act.detail}</span>
                             )}
                           </div>
                         </div>
 
-                        <span className="shrink-0 text-[11px] text-slate-500 font-medium whitespace-nowrap">
+                        <span className="shrink-0 text-[11px] text-slate-500 whitespace-nowrap">
                           {act.relative}
                         </span>
                       </div>
                     );
                     return act.href ? (
-                      <Link key={act.id} href={act.href} className="block hover:bg-slate-800/30 rounded-lg transition">
+                      <Link key={act.id} href={act.href} className="block hover:bg-slate-800/30 rounded-lg transition px-1">
                         {row}
                       </Link>
                     ) : (
-                      <div key={act.id}>{row}</div>
+                      <div key={act.id} className="px-1">{row}</div>
                     );
                   })}
                 </div>
-                {activities.length > 10 && (
+                {activities.length > 6 && (
                   <button
                     type="button"
                     onClick={() => setShowAll(!showAll)}
-                    className="mt-2 w-full py-2 text-xs font-medium text-slate-400 hover:text-white border border-slate-800 hover:border-slate-700 rounded-xl transition"
+                    className="mt-2 w-full py-1.5 text-xs font-medium text-slate-400 hover:text-white border border-slate-800 hover:border-slate-700 rounded-xl transition"
                   >
-                    {showAll ? "Ver menos" : `Ver mais (${activities.length - 10} anteriores)`}
+                    {showAll ? "Menos" : `Ver mais (${activities.length - 6})`}
                   </button>
                 )}
               </div>

@@ -958,72 +958,47 @@ export function PlateCanvas({
             style={{ touchAction: "none" }}
             className={`w-full h-auto max-h-[540px] object-contain block select-none ${canvasCursorClass}`}
             role="img"
-            aria-label="Mapa interativo da chapa com os modelos identificados pelo nome do paciente"
+            aria-label="Mapa interativo da chapa"
           />
-
-          {/* Dica superior esquerda do editor 2D */}
-          <div className="absolute top-3 left-3 bg-slate-950/85 backdrop-blur-md border border-slate-800/90 px-2.5 py-1 rounded-lg text-[10px] text-slate-300 pointer-events-none flex items-center gap-1.5">
-            <Move className="w-3 h-3 text-cyan-400" />
-            <span>Arraste qualquer peça ou nome · Puxe a bolinha para girar 360° · Del apaga</span>
-          </div>
         </>
       )}
 
-      {/* Barra flutuante da peça selecionada (funciona em 2D e 3D — com botão Remover da mesa!) */}
+      {/* Barra flutuante da peça selecionada */}
       {selectedPiece && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 flex-wrap justify-center bg-slate-950/95 backdrop-blur-md border border-slate-700 px-3 py-1.5 rounded-2xl shadow-2xl text-[11px] max-w-[96%]">
-          <span className="font-bold text-cyan-300 truncate max-w-[190px]">
-            {fullLabelById.get(selectedPiece.id) || displayLabelById.get(selectedPiece.id) || selectedPiece.label}
-          </span>
-          <span className="text-slate-400 font-mono text-[10px]">
-            x={selectedPiece.x} y={selectedPiece.y} · {selectedPiece.angle}°
+          <span className="font-bold text-cyan-300 truncate max-w-[160px]">
+            {displayLabelById.get(selectedPiece.id) || selectedPiece.label}
           </span>
           {selectedConflict && (
             <span className="flex items-center gap-1 text-rose-300 font-bold text-[10px]">
               <AlertTriangle className="w-3 h-3" />
-              {collisions.outOfBoundsIds.has(selectedPiece.id) ? "Fora da borda" : "Encostando"}
+              {collisions.outOfBoundsIds.has(selectedPiece.id) ? "Borda" : "Colisão"}
             </span>
           )}
           <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
           <button
             type="button"
             onClick={() => onRotatePiece(selectedPiece.id, -15)}
-            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px]"
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px] flex items-center gap-0.5"
             title="Girar -15°"
           >
-            -15°
-          </button>
-          <button
-            type="button"
-            onClick={() => onRotatePiece(selectedPiece.id, -5)}
-            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px] flex items-center gap-0.5"
-            title="Girar -5° (tecla Q)"
-          >
             <RotateCcw className="w-3 h-3" />
-            5°
-          </button>
-          <button
-            type="button"
-            onClick={() => onRotatePiece(selectedPiece.id, 5)}
-            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px] flex items-center gap-0.5"
-            title="Girar +5° (tecla E)"
-          >
-            5°
-            <RotateCw className="w-3 h-3" />
+            15°
           </button>
           <button
             type="button"
             onClick={() => onRotatePiece(selectedPiece.id, 15)}
-            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px]"
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px] flex items-center gap-0.5"
             title="Girar +15°"
           >
-            +15°
+            15°
+            <RotateCw className="w-3 h-3" />
           </button>
           <button
             type="button"
             onClick={() => onRotatePiece(selectedPiece.id, 90)}
-            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] font-bold"
-            title="Girar 90° (tecla R)"
+            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] font-bold"
+            title="Girar 90°"
           >
             90°
           </button>
@@ -1035,16 +1010,15 @@ export function PlateCanvas({
                 ? "bg-amber-500/25 text-amber-300 border border-amber-500/40"
                 : "bg-slate-800 hover:bg-slate-700 text-slate-200"
             }`}
-            title={selectedLocked ? "Destravar posição (tecla L)" : "Travar posição na chapa (tecla L)"}
+            title={selectedLocked ? "Destravar" : "Travar"}
           >
             {selectedLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-            {selectedLocked ? "Travado" : "Travar"}
           </button>
           <button
             type="button"
             onClick={() => onRemovePiece(selectedPiece.id)}
-            className="px-2 py-0.5 rounded bg-rose-600/90 hover:bg-rose-500 text-white text-[10px] font-bold flex items-center gap-1 transition shadow-sm"
-            title="Apagar / tirar este modelo da mesa (tecla Delete)"
+            className="px-2 py-0.5 rounded bg-rose-600/90 hover:bg-rose-500 text-white text-[10px] font-bold flex items-center gap-1 transition"
+            title="Remover da mesa (Del)"
           >
             <Trash2 className="w-3 h-3" />
             Remover
@@ -1053,7 +1027,7 @@ export function PlateCanvas({
             type="button"
             onClick={() => onSelect(null)}
             className="p-1 text-slate-400 hover:text-white rounded"
-            title="Fechar barra (Esc)"
+            title="Fechar"
           >
             <X className="w-3.5 h-3.5" />
           </button>

@@ -68,8 +68,8 @@ export default function RecebimentoResinaPage() {
   return (
     <AppShell>
       <div className="max-w-3xl mx-auto space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
+        {/* Header limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
           <div className="flex items-center gap-3">
             <Button
               variant="ghost"
@@ -80,67 +80,41 @@ export default function RecebimentoResinaPage() {
               <ArrowLeft className="w-4 h-4" />
               Voltar
             </Button>
-            <div>
-              <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-                Cadastrar Nova Resina
-              </h1>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Preencha os dados do frasco ou lote de resina para disponibilizá-lo para calibração e impressão.
-              </p>
-            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+              Nova Resina
+            </h1>
           </div>
-
-          <div className="text-xs text-slate-400">
-            Responsável: <span className="font-semibold text-white">{user?.full_name || "Operador"}</span>
-          </div>
-        </div>
-
-        {/* Info Banner */}
-        <div className="p-3.5 rounded-2xl bg-[#0F172A] border border-slate-800 text-xs text-slate-300 flex items-start gap-2.5">
-          <Info className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
-          <p className="leading-relaxed">
-            O status inicial do lote será sempre <strong className="text-white">Aguardando Calibração</strong>. A resina só poderá ser selecionada para impressão após calibração aprovada para a impressora.
-          </p>
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-6">
+        <form onSubmit={handleSubmit} className="space-y-5">
           <Card className="bg-[#0F172A] border-slate-800">
-            <CardHeader className="pb-3">
-              <CardTitle className="text-base flex items-center gap-2 text-white">
-                <FlaskConical className="w-4 h-4 text-cyan-400" />
-                Dados do Frasco / Embalagem
-              </CardTitle>
-              <CardDescription className="text-slate-400">
-                Informações extraídas do rótulo do fabricante e nota fiscal.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent className="p-5 space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Marca do Fabricante *
+                    Marca *
                   </label>
                   <input
                     type="text"
                     required
                     value={brand}
                     onChange={(e) => setBrand(e.target.value)}
-                    placeholder="Ex: PriZma 3D Bio, Smart Print, Cosmos..."
+                    placeholder="Ex: PriZma, Smart Print"
                     className="w-full px-3.5 py-2 text-sm rounded-full border border-slate-800 bg-[#0B0F19] text-white focus:outline-none focus:border-cyan-500 placeholder:text-slate-500"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Tipo de Aplicação da Resina *
+                    Tipo *
                   </label>
                   <input
                     type="text"
                     required
                     value={resinType}
                     onChange={(e) => setResinType(e.target.value)}
-                    placeholder="Ex: Model Precision Beige, Placa Miorrelaxante..."
+                    placeholder="Ex: Modelo, Placa"
                     className="w-full px-3.5 py-2 text-sm rounded-full border border-slate-800 bg-[#0B0F19] text-white focus:outline-none focus:border-cyan-500 placeholder:text-slate-500"
                   />
                 </div>
@@ -149,7 +123,7 @@ export default function RecebimentoResinaPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Número do Lote (Batch) *
+                    Lote *
                   </label>
                   <input
                     type="text"
@@ -163,7 +137,7 @@ export default function RecebimentoResinaPage() {
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Volume & Unidade *
+                    Volume *
                   </label>
                   <div className="flex gap-2">
                     <input
@@ -189,21 +163,20 @@ export default function RecebimentoResinaPage() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Observações de Armazenamento / Validade
+                  Observações
                 </label>
                 <textarea
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Ex: Armazenar em local escuro entre 18°C e 25°C. Validade do lote até 12/2027..."
+                  placeholder="Opcional"
                   className="w-full px-3.5 py-2 text-sm rounded-2xl border border-slate-800 bg-[#0B0F19] text-white focus:outline-none focus:border-cyan-500 placeholder:text-slate-500"
                 />
               </div>
             </CardContent>
           </Card>
 
-          {/* Action Bar */}
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex items-center justify-end gap-2">
             <Button
               type="button"
               variant="ghost"
@@ -216,11 +189,11 @@ export default function RecebimentoResinaPage() {
 
             <Button
               type="submit"
-              size="lg"
+              size="sm"
               disabled={isSubmitting}
-              className="font-bold px-8 rounded-full bg-white text-slate-950 hover:bg-slate-200"
+              className="font-bold px-6 h-9 rounded-full bg-white text-slate-950 hover:bg-slate-200"
             >
-              {isSubmitting ? "Salvando..." : "Registrar Recebimento"}
+              {isSubmitting ? "Salvando..." : "Salvar"}
             </Button>
           </div>
         </form>

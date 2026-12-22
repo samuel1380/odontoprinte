@@ -144,149 +144,97 @@ export default function AdminUsuariosPage() {
   return (
     <AppShell>
       <div className="space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-              Usuários e Permissões
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Cadastre novos membros da equipe e defina o perfil de acesso às funções do sistema.
-            </p>
-          </div>
+        {/* Header limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            Usuários
+          </h1>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
+          <div className="flex items-center gap-2">
             <Button
               variant="outline"
               size="sm"
               onClick={loadUsers}
               disabled={isLoading}
-              className="gap-1.5 w-full sm:w-auto justify-center border-slate-700 bg-slate-800/80 text-slate-300 hover:text-white hover:bg-slate-800"
+              className="gap-1.5 rounded-full border-slate-700 bg-slate-800/80 text-slate-300 hover:text-white hover:bg-slate-800"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
-              Atualizar
             </Button>
-            <Button onClick={() => setModalOpen(true)} size="sm" className="gap-1.5 font-bold w-full sm:w-auto justify-center bg-white text-slate-950 hover:bg-slate-200">
+            <Button onClick={() => setModalOpen(true)} size="sm" className="gap-1.5 font-bold rounded-full bg-white text-slate-950 hover:bg-slate-200">
               <Plus className="w-4 h-4" />
-              + Novo Usuário
+              Novo Usuário
             </Button>
           </div>
         </div>
 
-        {/* Roles Description Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {(Object.keys(ROLE_PERMISSIONS) as (keyof typeof ROLE_PERMISSIONS)[]).map((roleKey) => {
-            const roleInfo = ROLE_PERMISSIONS[roleKey];
-            return (
-              <Card key={roleKey} className="p-4 bg-[#0F172A] border border-slate-800">
-                <div className="flex items-center justify-between mb-2">
-                  <Badge variant="secondary" className="font-bold text-xs bg-slate-800 text-slate-200 border-slate-700">
-                    {roleInfo.label}
-                  </Badge>
-                  <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                </div>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  {roleInfo.description}
-                </p>
-              </Card>
-            );
-          })}
-        </div>
+        {/* Só mostra solicitações pendentes quando realmente houver alguém aguardando */}
+        {pendingUsers.length > 0 && (
+          <Card className="border-amber-500/30 bg-amber-950/15 overflow-hidden">
+            <CardHeader className="bg-amber-950/25 border-b border-amber-500/20 pb-3">
+              <CardTitle className="text-sm flex items-center gap-2 text-amber-300 font-bold">
+                <Clock className="w-4 h-4 text-amber-400" />
+                Pendentes
+                <Badge className="bg-amber-500 text-slate-950 font-bold text-xs px-2 py-0.5">
+                  {pendingUsers.length}
+                </Badge>
+              </CardTitle>
+            </CardHeader>
 
-        {/* SECTION 1: SOLICITAÇÕES DE ACESSO PENDENTES */}
-        <Card className="border-amber-500/30 bg-amber-950/15 overflow-hidden">
-          <CardHeader className="bg-amber-950/25 border-b border-amber-500/20 pb-3">
-            <div className="flex items-center justify-between">
-              <div>
-                <CardTitle className="text-base flex items-center gap-2 text-amber-300 font-bold">
-                  <Clock className="w-4 h-4 text-amber-400" />
-                  Solicitações de Acesso Pendentes
-                  {pendingUsers.length > 0 && (
-                    <Badge className="bg-amber-500 text-slate-950 font-bold text-xs px-2 py-0.5">
-                      {pendingUsers.length} pendente{pendingUsers.length > 1 ? "s" : ""}
-                    </Badge>
-                  )}
-                </CardTitle>
-                <CardDescription className="text-xs text-amber-400/80 mt-0.5">
-                  Novos colaboradores que solicitaram acesso na tela de login e aguardam autorização do Administrador.
-                </CardDescription>
-              </div>
-            </div>
-          </CardHeader>
-
-          <CardContent className="p-4">
-            {pendingUsers.length === 0 ? (
-              <div className="text-center py-6 text-slate-400 bg-[#0B0F19]/50 rounded-xl border border-dashed border-slate-800">
-                <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto mb-2 opacity-80" />
-                <p className="text-sm font-semibold text-slate-300">Nenhuma solicitação pendente</p>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Todas as solicitações de acesso ao laboratório foram revisadas e liberadas.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {pendingUsers.map((applicant) => (
-                  <div
-                    key={applicant.id}
-                    className="p-3.5 bg-[#0F172A] rounded-xl border border-amber-500/30 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="h-10 w-10 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-300 flex items-center justify-center font-bold text-sm shrink-0">
-                        {applicant.full_name?.charAt(0) || "U"}
-                      </div>
-                      <div>
-                        <div className="font-bold text-white text-sm flex items-center gap-2">
-                          {applicant.full_name}
-                          <Badge variant="outline" className="text-xs border-amber-500/40 bg-amber-950/40 text-amber-300 font-semibold">
-                            Função: {(USER_ROLES as Record<string, string>)[applicant.role] || applicant.role}
-                          </Badge>
-                        </div>
-                        <div className="text-xs text-slate-400 flex items-center gap-2 mt-0.5">
-                          <span>{applicant.email || "Sem e-mail"}</span>
-                          <span>&bull;</span>
-                          <span className="text-slate-500">
-                            Solicitado em {new Date(applicant.created_at).toLocaleDateString("pt-BR")}
-                          </span>
-                        </div>
-                      </div>
+            <CardContent className="p-4 space-y-2.5">
+              {pendingUsers.map((applicant) => (
+                <div
+                  key={applicant.id}
+                  className="p-3 bg-[#0F172A] rounded-xl border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="h-9 w-9 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-300 flex items-center justify-center font-bold text-sm shrink-0">
+                      {applicant.full_name?.charAt(0) || "U"}
                     </div>
-
-                    <div className="flex items-center gap-2 self-end sm:self-auto">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => handleReject(applicant.id, applicant.full_name)}
-                        className="text-xs border-rose-500/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40 hover:text-rose-200 gap-1"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        Recusar
-                      </Button>
-                      <Button
-                        size="sm"
-                        onClick={() => handleApprove(applicant.id, applicant.full_name)}
-                        className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold gap-1"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Aprovar Acesso
-                      </Button>
+                    <div>
+                      <div className="font-bold text-white text-sm flex items-center gap-2">
+                        {applicant.full_name}
+                        <Badge variant="outline" className="text-[10px] border-amber-500/40 bg-amber-950/40 text-amber-300 font-semibold">
+                          {(USER_ROLES as Record<string, string>)[applicant.role] || applicant.role}
+                        </Badge>
+                      </div>
+                      <div className="text-xs text-slate-400 mt-0.5">
+                        {applicant.email || "Sem e-mail"}
+                      </div>
                     </div>
                   </div>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
 
-        {/* SECTION 2: EQUIPE ATIVA */}
+                  <div className="flex items-center gap-2 self-end sm:self-auto">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleReject(applicant.id, applicant.full_name)}
+                      className="text-xs border-rose-500/40 bg-rose-950/20 text-rose-300 hover:bg-rose-950/40 gap-1"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      Recusar
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => handleApprove(applicant.id, applicant.full_name)}
+                      className="text-xs bg-emerald-600 hover:bg-emerald-500 text-white font-semibold gap-1"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Aprovar
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        )}
+
+        {/* EQUIPE ATIVA */}
         <Card className="bg-[#0F172A] border-slate-800">
           <CardHeader className="pb-3 border-b border-slate-800">
-            <CardTitle className="text-base flex items-center gap-2 text-white font-bold">
+            <CardTitle className="text-sm flex items-center gap-2 text-white font-bold">
               <Users className="w-4 h-4 text-cyan-400" />
-              Equipe Ativa no Laboratório ({activeUsers.length})
+              Equipe ({activeUsers.length})
             </CardTitle>
-            <CardDescription className="text-xs text-slate-400">
-              Colaboradores com permissão ativa para acessar os módulos autorizados.
-            </CardDescription>
           </CardHeader>
           <CardContent className="p-0">
             <div className="divide-y divide-slate-800">

@@ -284,26 +284,21 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authen
   return (
     <AppShell>
       <div className="max-w-3xl mx-auto space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              Configurações
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Parâmetros operacionais, banco de dados e inteligência artificial
-            </p>
-          </div>
+        {/* Header limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            Configurações
+          </h1>
 
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={handleResetDefaults}
-            className="rounded-full gap-1.5 text-xs w-full sm:w-auto border-slate-700 bg-slate-800/80 text-slate-300 hover:text-white hover:bg-slate-800"
+            className="rounded-full gap-1.5 text-xs border-slate-700 bg-slate-800/80 text-slate-300 hover:text-white hover:bg-slate-800"
           >
             <RefreshCcw className="w-3.5 h-3.5" />
-            Restaurar Padrões
+            Padrões
           </Button>
         </div>
 

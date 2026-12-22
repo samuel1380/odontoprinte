@@ -44,19 +44,14 @@ export default function CalibracoesPage() {
   return (
     <AppShell>
       <div className="space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              Calibrações de Resina
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Testes dimensionais e validação de lotes.
-            </p>
-          </div>
+        {/* Header limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            Calibrações
+          </h1>
 
-          <Link href="/calibracoes/nova" className="w-full sm:w-auto">
-            <Button variant="default" size="sm" className="gap-1.5 font-bold w-full sm:w-auto justify-center rounded-full bg-white hover:bg-slate-200 text-slate-950">
+          <Link href="/calibracoes/nova">
+            <Button variant="default" size="sm" className="gap-1.5 font-bold rounded-full bg-white hover:bg-slate-200 text-slate-950">
               <Plus className="w-4 h-4" />
               Nova Calibração
             </Button>

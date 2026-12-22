@@ -68,6 +68,7 @@ export default function SuportesPage() {
   const [pitch, setPitch] = useState<number>(0.42);
   const [zoom, setZoom] = useState<number>(1.0);
   const [xRay, setXRay] = useState<boolean>(false);
+  const [showSpecs, setShowSpecs] = useState<boolean>(false);
   const [islands, setIslands] = useState<DetectedIsland[]>([]);
   const [plateMeta, setPlateMeta] = useState<{
     plateW?: number;
@@ -679,22 +680,17 @@ export default function SuportesPage() {
   return (
     <AppShell>
       <div className="space-y-4 max-w-6xl mx-auto">
-        {/* Cabeçalho */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-              <Anchor className="w-5 h-5 text-amber-400" />
-              Adicionar Suportes 3D
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Base contínua com rampa de espátula a 30° e suportes calibrados para fatiamento odontológico, sem paliçada densa.
-            </p>
-          </div>
+        {/* Cabeçalho limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
+            <Anchor className="w-5 h-5 text-amber-400" />
+            Suportes 3D
+          </h1>
 
           <div className="flex items-center gap-2">
             <Link href="/montagem">
               <Button variant="outline" size="sm" className="rounded-full border-slate-700 text-xs text-slate-300 h-9">
-                Ir para Montagem de Mesa
+                Montagem
               </Button>
             </Link>
             {result && (
@@ -704,21 +700,21 @@ export default function SuportesPage() {
                 className="gap-1.5 font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full text-xs h-9 px-4 shadow-lg shadow-amber-400/20"
               >
                 <Download className="w-4 h-4" />
-                Baixar Mesa com Suportes (.stl)
+                Baixar STL
               </Button>
             )}
           </div>
         </div>
 
-        {/* Grade Principal: Entrada & Configurações à esquerda, Visualizador à direita */}
+        {/* Grade Principal */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* Coluna Esquerda: Arquivo & Controles */}
-          <div className="lg:col-span-5 space-y-4">
-            {/* 1. Seleção / Upload de Arquivo */}
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+          {/* Coluna Esquerda */}
+          <div className="lg:col-span-5 space-y-3.5">
+            {/* 1. Arquivo STL */}
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Upload className="w-4 h-4 text-cyan-400" /> 1. Mesa ou Modelo STL
+                  <Upload className="w-4 h-4 text-cyan-400" /> Arquivo STL
                 </span>
                 {loadedModel && (
                   <div className="flex items-center gap-2">
@@ -726,9 +722,9 @@ export default function SuportesPage() {
                       type="button"
                       onClick={handleFlipModel}
                       className="text-amber-400 hover:text-amber-300 text-xs flex items-center gap-1 transition"
-                      title="Inverter 180° se o modelo estiver de cabeça para baixo"
+                      title="Inverter 180°"
                     >
-                      <RotateCw className="w-3.5 h-3.5" /> Virar 180°
+                      <RotateCw className="w-3.5 h-3.5" /> 180°
                     </button>
                     <button
                       type="button"
@@ -738,7 +734,7 @@ export default function SuportesPage() {
                       }}
                       className="text-slate-500 hover:text-rose-400 text-xs flex items-center gap-1 transition"
                     >
-                      <Trash2 className="w-3.5 h-3.5" /> Limpar
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 )}
@@ -754,52 +750,26 @@ export default function SuportesPage() {
                       handleFileProcess(e.dataTransfer.files[0]);
                     }
                   }}
-                  className="border-2 border-dashed border-slate-700 hover:border-amber-400/70 hover:bg-slate-800/40 rounded-2xl p-6 text-center cursor-pointer transition flex flex-col items-center justify-center gap-2"
+                  className="border-2 border-dashed border-slate-700 hover:border-amber-400/70 hover:bg-slate-800/40 rounded-2xl p-5 text-center cursor-pointer transition flex flex-col items-center justify-center gap-1.5"
                 >
-                  <div className="w-10 h-10 rounded-full bg-slate-800 flex items-center justify-center text-slate-400">
-                    <Upload className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-200">
-                      {loadingFile ? "Processando malha 3D..." : "Solte o arquivo da mesa (.stl) aqui"}
-                    </p>
-                    <p className="text-[10px] text-slate-500 mt-1">
-                      Clique para navegar · Aceita mesa montada ou modelos individuais
-                    </p>
-                  </div>
+                  <Upload className="w-5 h-5 text-slate-400" />
+                  <p className="text-xs font-semibold text-slate-200">
+                    {loadingFile ? "Lendo STL..." : "Solte o STL aqui ou clique"}
+                  </p>
                 </div>
               ) : (
-                <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 space-y-2.5">
-                  <div className="flex items-center gap-3">
-                    <FileCheck2 className="w-6 h-6 text-emerald-400 shrink-0" />
-                    <div className="min-w-0 flex-1">
+                <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileCheck2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <div className="min-w-0">
                       <p className="text-xs font-bold text-white truncate">{loadedModel.name}</p>
-                      <p className="text-[10px] text-slate-400">
-                        {(loadedModel.sizeBytes / (1024 * 1024)).toFixed(1)} MB ·{" "}
-                        {loadedModel.triangleCount.toLocaleString()} triângulos
-                      </p>
+                      {modelDims && (
+                        <p className="text-[11px] text-slate-400 font-mono">
+                          {modelDims.w} × {modelDims.d} × {modelDims.h} mm
+                        </p>
+                      )}
                     </div>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
-                      Escala 1:1 Preservada
-                    </span>
                   </div>
-
-                  {modelDims && (
-                    <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-800/80 text-[11px]">
-                      <div className="bg-slate-900/80 px-2 py-1 rounded-lg border border-slate-800">
-                        <span className="text-[9px] text-slate-500 block">Largura (X)</span>
-                        <strong className="text-slate-200 font-mono">{modelDims.w} mm</strong>
-                      </div>
-                      <div className="bg-slate-900/80 px-2 py-1 rounded-lg border border-slate-800">
-                        <span className="text-[9px] text-slate-500 block">Profund. (Y)</span>
-                        <strong className="text-slate-200 font-mono">{modelDims.d} mm</strong>
-                      </div>
-                      <div className="bg-slate-900/80 px-2 py-1 rounded-lg border border-slate-800">
-                        <span className="text-[9px] text-slate-500 block">Altura (Z)</span>
-                        <strong className="text-slate-200 font-mono">{modelDims.h} mm</strong>
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
 
@@ -815,75 +785,46 @@ export default function SuportesPage() {
               />
             </div>
 
-            {/* 2. Seleção de Categoria & Tipo de Suporte */}
+            {/* 2. Tipo & Espessura */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-amber-400" /> 2. Categoria & Tipo de Suporte
+                  <ShieldCheck className="w-4 h-4 text-amber-400" /> Suporte
                 </span>
-                <span className="text-[10px] bg-emerald-500/15 text-emerald-300 px-2 py-0.5 rounded-full font-semibold border border-emerald-500/25 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3" /> Anti-Distorção Lateral
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSpecs((v) => !v)}
+                  className="text-[10px] text-slate-400 hover:text-white transition"
+                >
+                  {showSpecs ? "Ocultar medidas" : "Ver medidas"}
+                </button>
               </div>
 
-              {/* Seletor de Categorias Odontológicas */}
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-semibold text-slate-400 block">
-                  Categoria de Aplicação:
-                </label>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800 text-[11px]">
-                  {(["MODELS", "VENEERS", "CROWNS", "GUIDES"] as const).map((catKey) => {
-                    const cat = DENTAL_SUPPORT_CATEGORIES[catKey];
-                    const isSelected = activeCategory === catKey;
-                    return (
-                      <button
-                        key={catKey}
-                        type="button"
-                        onClick={() => {
-                          setActiveCategory(catKey);
-                          setResult(null);
-                        }}
-                        className={`py-1.5 px-2 rounded-lg text-center transition flex flex-col items-center justify-center gap-0.5 ${
-                          isSelected
-                            ? "bg-amber-400 text-slate-950 font-bold shadow-sm"
-                            : "text-slate-400 hover:text-slate-200 hover:bg-slate-900"
-                        }`}
-                      >
-                        <span className="leading-tight truncate w-full">{cat.name}</span>
-                        <span
-                          className={`text-[9px] px-1 py-0.2 rounded font-normal ${
-                            isSelected
-                              ? "bg-slate-900/20 text-slate-950 font-bold"
-                              : cat.isConfigured
-                              ? "text-emerald-400"
-                              : "text-slate-500"
-                          }`}
-                        >
-                          {cat.badge}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="grid grid-cols-4 gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800 text-[11px]">
+                {(["MODELS", "VENEERS", "CROWNS", "GUIDES"] as const).map((catKey) => {
+                  const cat = DENTAL_SUPPORT_CATEGORIES[catKey];
+                  const isSelected = activeCategory === catKey;
+                  return (
+                    <button
+                      key={catKey}
+                      type="button"
+                      onClick={() => {
+                        setActiveCategory(catKey);
+                        setResult(null);
+                      }}
+                      className={`py-1.5 px-1.5 rounded-lg text-center transition truncate ${
+                        isSelected
+                          ? "bg-amber-400 text-slate-950 font-bold"
+                          : "text-slate-400 hover:text-slate-200 hover:bg-slate-900"
+                      }`}
+                    >
+                      {cat.name}
+                    </button>
+                  );
+                })}
               </div>
 
-              {activeCategory !== "MODELS" && (
-                <div className="bg-cyan-500/10 border border-cyan-500/30 rounded-xl p-3 text-xs space-y-1">
-                  <p className="font-semibold text-cyan-300 flex items-center gap-1.5">
-                    <Info className="w-3.5 h-3.5" />
-                    Categoria: {DENTAL_SUPPORT_CATEGORIES[activeCategory].label}
-                  </p>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    {DENTAL_SUPPORT_CATEGORIES[activeCategory].description}
-                  </p>
-                  <p className="text-[10px] text-amber-300 font-medium pt-1">
-                    * Calibração fina em desenvolvimento para esta categoria. No momento, o gerador opera com os parâmetros seguros de Modelos.
-                  </p>
-                </div>
-              )}
-
-              {/* Botões Diretos de Perfil: Suporte Fino, Médio e Grosso */}
-              <div className="grid grid-cols-3 gap-2 p-1.5 bg-slate-950 rounded-2xl border border-slate-800">
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-950 rounded-xl border border-slate-800">
                 {(["FINE", "MEDIUM", "HEAVY"] as const).map((pKey) => {
                   const p = DENTAL_SUPPORT_PROFILES[pKey];
                   const isActive = activeProfile === pKey;
@@ -896,196 +837,97 @@ export default function SuportesPage() {
                         setConfig({ ...p.config });
                         setResult(null);
                       }}
-                      className={`flex flex-col items-center justify-center py-2.5 px-2 rounded-xl transition text-center ${
+                      className={`py-2 px-2 rounded-lg transition text-center text-xs font-bold ${
                         isActive
-                          ? "bg-amber-400 text-slate-950 shadow-md font-bold"
+                          ? "bg-amber-400 text-slate-950 shadow-sm"
                           : "text-slate-400 hover:text-slate-100 hover:bg-slate-900"
                       }`}
                     >
-                      <span className="text-xs font-bold leading-tight">
-                        Suporte {p.name}
-                      </span>
-                      <span className={`text-[10px] mt-0.5 ${isActive ? "text-slate-900 font-semibold" : "text-slate-500"}`}>
-                        {p.badge}
-                      </span>
+                      {p.name}
                     </button>
                   );
                 })}
               </div>
 
-              {/* Card Destaque: Padrão Odontológico Calibrado com Amarração Lateral */}
-              <div className="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3.5 text-xs space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-amber-300 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5" /> {DENTAL_SUPPORT_PROFILES[activeProfile].label}
-                  </span>
-                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded-full font-semibold border border-emerald-500/30">
-                    Base Contínua
-                  </span>
+              {showSpecs && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-slate-400">
+                  <div>Haste: <strong className="text-white font-mono">{config.pillarDiameter.toFixed(2)} mm</strong></div>
+                  <div>Ponta: <strong className="text-white font-mono">Ø {config.tipDiameter.toFixed(2)} mm</strong></div>
+                  <div>Elevação: <strong className="text-white font-mono">{config.elevationZ.toFixed(2)} mm</strong></div>
+                  <div>Base: <strong className="text-white font-mono">{config.raftThickness.toFixed(2)} mm</strong></div>
+                  <div>Densidade: <strong className="text-cyan-300 font-mono">{config.supportDensityPercent ?? 75}%</strong></div>
+                  <div>Ângulo: <strong className="text-cyan-300 font-mono">{config.supportAngleDeg ?? 60}°</strong></div>
                 </div>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  {DENTAL_SUPPORT_PROFILES[activeProfile].description}
-                </p>
+              )}
 
-                {/* Garantia Odontológica: Destaque de Amarração Lateral */}
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2.5 space-y-1.5 text-[11px]">
-                  <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Amarração Lateral Estratégica Anti-Distorção</span>
-                  </div>
-                  <p className="text-[10px] text-slate-400 leading-normal">
-                    Anel de suportes na metade inferior das paredes do zócalo, com haste afastada e pé apoiado na base contínua. Trava a peça contra deformação e sucção do FEP sem encostar em cúspides, dentes ou gengiva.
-                  </p>
-                </div>
-
-                <div className="pt-2 border-t border-amber-500/20 grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-slate-400">
-                  <div>Haste (Diameter): <strong className="text-white font-mono">{config.pillarDiameter.toFixed(2)} mm</strong></div>
-                  <div>Contato (Esfera): <strong className="text-white font-mono">Ø {config.tipDiameter.toFixed(2)} mm</strong></div>
-                  <div>Comprimento do Topo: <strong className="text-amber-300 font-mono">{config.tipLength.toFixed(2)} mm</strong></div>
-                  <div>Profundidade de Contato: <strong className="text-emerald-300 font-mono">{config.tipPenetration.toFixed(2)} mm</strong></div>
-                  <div>Folga da Parede: <strong className="text-slate-200 font-mono">{config.modelClearance.toFixed(2)} mm</strong></div>
-                  <div>Distância Anti-Fusão: <strong className="text-amber-300 font-mono">≥ {config.minPillarDistance.toFixed(2)} mm</strong></div>
-                  <div>Densidade da Malha: <strong className="text-cyan-300 font-mono">{config.supportDensityPercent ?? 75}%</strong></div>
-                  <div>Ângulo de Overhang: <strong className="text-cyan-300 font-mono">{config.supportAngleDeg ?? 60}°</strong></div>
-                  <div>Plataforma / Elevação: <strong className="text-white font-mono">{config.elevationZ.toFixed(2)} mm</strong></div>
-                  <div>Base Contínua: <strong className="text-white font-mono">{config.raftThickness.toFixed(2)} mm / {config.raftSlopeDeg ?? 30}°</strong></div>
-                </div>
-              </div>
-
-              {/* Botão de Ação: Gerar Suportes */}
               <Button
                 size="sm"
                 onClick={handleGenerate}
                 disabled={!loadedModel || generating}
-                className="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-xl text-xs h-10 mt-1 gap-2 shadow-lg shadow-cyan-500/20"
+                className="w-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold rounded-full text-xs h-10 gap-2 shadow-lg shadow-cyan-500/20"
               >
                 <Anchor className="w-4 h-4" />
-                {generating
-                  ? "Calculando geometria e suportes..."
-                  : `Gerar Suportes ${DENTAL_SUPPORT_PROFILES[activeProfile].name}s (${DENTAL_SUPPORT_CATEGORIES[activeCategory].name})`}
+                {generating ? "Gerando..." : "Gerar Suportes"}
               </Button>
             </div>
 
-            {/* 3. Indicadores & Resumo do Cálculo */}
+            {/* 3. Resumo enxuto */}
             {result && (
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
-                <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" /> Resumo da Aplicação
-                </span>
-
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-                    <span className="text-[10px] text-slate-500 block">Suportes + Base</span>
-                    <span className="text-sm font-bold text-amber-300">{result.pillarCount} unidades</span>
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-3.5 space-y-2.5">
+                <div className="grid grid-cols-3 gap-2 text-xs text-center">
+                  <div className="bg-slate-950 p-2 rounded-xl border border-slate-800">
+                    <span className="text-[10px] text-slate-500 block">Suportes</span>
+                    <span className="text-sm font-bold text-amber-300">{result.pillarCount}</span>
                   </div>
-                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-                    <span className="text-[10px] text-slate-500 block">Consumo (base + suportes)</span>
-                    <span className="text-sm font-bold text-cyan-300">~{result.estimatedResinMl} ml resina</span>
+                  <div className="bg-slate-950 p-2 rounded-xl border border-slate-800">
+                    <span className="text-[10px] text-slate-500 block">Resina</span>
+                    <span className="text-sm font-bold text-cyan-300">~{result.estimatedResinMl} ml</span>
                   </div>
-                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-                    <span className="text-[10px] text-slate-500 block">Elevação / Base</span>
-                    <span className="text-sm font-bold text-white">{result.elevationZ.toFixed(1)} mm <span className="text-[10px] text-slate-500 font-normal">/ {result.baseHeight.toFixed(1)} mm</span></span>
-                  </div>
-                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800">
-                    <span className="text-[10px] text-slate-500 block">Altura Final Z</span>
+                  <div className="bg-slate-950 p-2 rounded-xl border border-slate-800">
+                    <span className="text-[10px] text-slate-500 block">Altura Z</span>
                     <span className="text-sm font-bold text-white">{result.bounds.height} mm</span>
                   </div>
-                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 col-span-2">
-                    <span className="text-[10px] text-slate-500 block">Tempo de Geração</span>
-                    <span className="text-sm font-bold text-emerald-400">{result.durationMs} ms</span>
-                  </div>
-                  <div className="bg-slate-950 p-2.5 rounded-xl border border-slate-800 col-span-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] text-slate-500">Dimensões da Peça (X × Y × Z)</span>
-                      <span className="text-[10px] text-emerald-400 font-semibold">Escala 1:1 original</span>
-                    </div>
-                    <span className="text-xs font-bold text-white font-mono mt-0.5 block">
-                      {modelDims ? `${modelDims.w} mm × ${modelDims.d} mm (altura ${modelDims.h} mm)` : `${result.bounds.width} × ${result.bounds.depth} mm`}
-                    </span>
-                  </div>
+                </div>
 
-                  {plateMeta?.plateW && plateMeta?.plateD && (
-                    <div className="col-span-2">
-                      {result.bounds.width > plateMeta.plateW ||
-                      result.bounds.depth > plateMeta.plateD ||
-                      (!!plateMeta.plateH && result.bounds.height > plateMeta.plateH) ? (
-                        <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl p-2.5 text-xs text-rose-300 space-y-1">
-                          <div className="font-bold flex items-center gap-1.5 text-rose-200">
-                            <AlertCircle className="w-4 h-4 text-rose-400" />
-                            Atenção: o conjunto passa da chapa e o fatiador vai REDUZIR a escala!
-                          </div>
-                          <p className="text-[10px] leading-relaxed text-rose-300/90">
-                            Conjunto: <strong>{result.bounds.width} × {result.bounds.depth} × {result.bounds.height} mm</strong>. Área da impressora {plateMeta.printerName || ""}: <strong>{plateMeta.plateW} × {plateMeta.plateD} × {plateMeta.plateH || "?"} mm</strong>.
-                          </p>
-                          <p className="text-[10px] leading-relaxed text-rose-300/90">
-                            Volte à Montagem e aumente a <strong>margem</strong> e o <strong>espaçamento (gap)</strong> entre os modelos para reservar espaço da base e dos suportes.
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="bg-emerald-500/10 border border-emerald-500/25 rounded-xl p-2 text-[10px] text-emerald-300 flex items-center justify-between">
-                          <span>Chapa ({plateMeta.printerName || "Impressora"}):</span>
-                          <strong>
-                            {result.bounds.width} × {result.bounds.depth} × {result.bounds.height} mm
-                            (Dentro da mesa de {plateMeta.plateW}×{plateMeta.plateD}
-                            {plateMeta.plateH ? `×${plateMeta.plateH}` : ""} mm)
-                          </strong>
-                        </div>
-                      )}
+                {plateMeta?.plateW &&
+                  plateMeta?.plateD &&
+                  (result.bounds.width > plateMeta.plateW ||
+                    result.bounds.depth > plateMeta.plateD ||
+                    (!!plateMeta.plateH && result.bounds.height > plateMeta.plateH)) && (
+                    <div className="bg-rose-500/15 border border-rose-500/40 rounded-xl p-2.5 text-[11px] text-rose-200 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>
+                        Passa da chapa ({plateMeta.plateW}×{plateMeta.plateD} mm). Aumente a folga na Montagem.
+                      </span>
                     </div>
                   )}
-                </div>
-
-                <div className="pt-2 flex items-center justify-between border-t border-slate-800 text-[11px] text-slate-400">
-                  <span>Estrutura STL final:</span>
-                  <strong className="text-slate-200">
-                    {result.totalTriangles.toLocaleString()} triângulos
-                  </strong>
-                </div>
               </div>
             )}
 
-            {/* 4. Detector de Ilhas Suspensas no Ar (Island Detector) */}
+            {/* 4. Ilhas (1 linha limpa) */}
             {loadedModel && (
-              <div className={`rounded-2xl border p-4 space-y-2.5 transition ${
-                islands.length === 0
-                  ? "border-emerald-500/30 bg-emerald-950/20"
-                  : "border-amber-500/40 bg-amber-950/25"
-              }`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold flex items-center gap-1.5 text-white">
-                    <AlertCircle className={`w-4 h-4 ${islands.length === 0 ? "text-emerald-400" : "text-amber-400"}`} />
-                    Detector de Ilhas Suspensas
-                  </span>
-                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
-                    islands.length === 0
-                      ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/30"
-                      : "bg-amber-500/20 text-amber-300 border-amber-500/30"
-                  }`}>
-                    {islands.length === 0 ? "100% Ancorado" : `${islands.length} Alertas`}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-300 leading-relaxed">
-                  {islands.length === 0
-                    ? "Excelente! Nenhuma ilha suspensa no ar detectada. Toda a geometria possui sustentação sólida para impressão no FEP."
-                    : `Atenção: Detectamos ${islands.length} região(ões) com início no ar sem suporte sólido embaixo. A aplicação de suportes evita descolamento e furos no FEP.`}
-                </p>
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 flex items-center justify-between text-xs ${
+                  islands.length === 0
+                    ? "border-emerald-500/30 bg-emerald-950/20 text-emerald-300"
+                    : "border-amber-500/40 bg-amber-950/25 text-amber-200"
+                }`}
+              >
+                <span className="font-semibold flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  {islands.length === 0 ? "Sem ilhas suspensas" : `${islands.length} ilha(s) detectada(s)`}
+                </span>
               </div>
             )}
           </div>
 
-          {/* Coluna Direita: Visualizador 3D / Canvas Preview */}
+          {/* Coluna Direita: Prévia 3D */}
           <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-slate-900/50 p-4 space-y-3 flex flex-col justify-between">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                  <Layers className="w-4 h-4 text-cyan-400" /> Prévia da Bancada 3D
-                </span>
-                <span className="text-[10px] text-slate-500 hidden sm:inline">
-                  (Órbita 360° · Iluminação Anatômica)
-                </span>
-              </div>
+              <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                <Layers className="w-4 h-4 text-cyan-400" /> Prévia 3D
+              </span>
 
-              {/* Barra de Controles: Presets e Raio-X */}
               <div className="flex items-center gap-1.5 flex-wrap">
                 <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
                   <button
@@ -1097,7 +939,7 @@ export default function SuportesPage() {
                         : "text-slate-400 hover:text-slate-200"
                     }`}
                   >
-                    Perspectiva 3D
+                    3D
                   </button>
                   <button
                     type="button"
@@ -1107,9 +949,9 @@ export default function SuportesPage() {
                         ? "bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30"
                         : "text-amber-400 hover:text-amber-200"
                     }`}
-                    title="Olhar por baixo para inspecionar os suportes e pontos de contato"
+                    title="Ver por baixo"
                   >
-                    Por Baixo (Ver Suportes)
+                    Baixo
                   </button>
                   <button
                     type="button"
@@ -1135,7 +977,6 @@ export default function SuportesPage() {
                   </button>
                 </div>
 
-                {/* Alternador de Modo Raio-X */}
                 <button
                   type="button"
                   onClick={() => setXRay((prev) => !prev)}
@@ -1144,7 +985,6 @@ export default function SuportesPage() {
                       ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
                       : "bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200"
                   }`}
-                  title="Ativa transparência vítrea no modelo para ver os suportes ocultos"
                 >
                   {xRay ? <EyeOff className="w-3.5 h-3.5 text-cyan-400" /> : <Eye className="w-3.5 h-3.5 text-slate-400" />}
                   Raio-X
@@ -1152,7 +992,6 @@ export default function SuportesPage() {
               </div>
             </div>
 
-            {/* Canvas Interativo com Rotação 360° e Zoom */}
             <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-slate-950 flex items-center justify-center min-h-[400px] sm:min-h-[480px]">
               <canvas
                 ref={canvasRef}
@@ -1171,10 +1010,8 @@ export default function SuportesPage() {
 
               {!loadedModel && (
                 <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-slate-950/80 pointer-events-none">
-                  <Anchor className="w-10 h-10 text-slate-700 mb-2" />
-                  <p className="text-xs text-slate-400 max-w-xs">
-                    Arraste ou selecione um arquivo de mesa (.stl) para visualizar e aplicar os suportes médios.
-                  </p>
+                  <Anchor className="w-9 h-9 text-slate-700 mb-2" />
+                  <p className="text-xs text-slate-500">Carregue um STL</p>
                 </div>
               )}
 

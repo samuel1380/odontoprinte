@@ -24,8 +24,7 @@ export function AICopilotDrawer() {
     {
       id: "welcome",
       role: "assistant",
-      content:
-        "Olá! Sou a **OdontoIA**, sua copiloto técnica do laboratório OdontoPrint.\n\nPergunte-me sobre status de modelos, impressoras liberadas ou calibração de resinas.",
+      content: "Olá! Pergunte sobre fila, impressoras ou resinas.",
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -300,12 +299,6 @@ export function AICopilotDrawer() {
                     <span className="font-bold text-sm tracking-tight text-white">OdontoIA</span>
                     <span className="text-[10px] font-semibold text-emerald-400">online</span>
                   </div>
-                  <div className="flex items-center gap-1.5 mt-0.5">
-                    <span className="text-[10px] text-slate-400 font-medium">Modo:</span>
-                    <span className="text-[10px] font-semibold text-cyan-400 bg-cyan-950/60 border border-cyan-800/40 px-2 py-0.2 rounded-full">
-                      Auto (Groq ⚡ + Gemini 3.8 🧠)
-                    </span>
-                  </div>
                 </div>
               </div>
 
@@ -340,10 +333,7 @@ export function AICopilotDrawer() {
                     className="relative w-20 h-20 rounded-full object-cover shadow-lg border-2 border-white/20 mx-auto"
                   />
                 </div>
-                <h3 className="text-base font-bold text-white tracking-tight">Como posso ajudar hoje?</h3>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Respostas instantâneas com status de máquinas, resinas e pedidos.
-                </p>
+                <h3 className="text-sm font-bold text-white tracking-tight">Como posso ajudar?</h3>
 
                 {/* Cards rápidos em grid */}
                 <div className="grid grid-cols-2 gap-2 mt-3 text-left">

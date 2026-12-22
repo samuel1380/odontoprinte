@@ -365,147 +365,109 @@ export function ThermalReceiptModal({
       open={open}
       onOpenChange={onOpenChange}
       className="max-w-5xl"
-      title={`Imprimir Comanda — ${printerName}`}
-      description="Comanda resumida deitada para Bematech MP-4200 TH (80 mm): economiza papel e deixa nomes e mesa gigantes."
+      title={`Comanda — ${printerName}`}
     >
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 pt-1">
-        {/* Coluna Esquerda: Configurações rápidas antes de imprimir */}
-        <div className="lg:col-span-4 space-y-3.5 text-xs">
-          {/* Formato: Térmica 80mm vs A4 */}
-          <div className="space-y-1.5">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Tipo de Impressora
-            </label>
+        {/* Coluna Esquerda: Configurações enxutas */}
+        <div className="lg:col-span-4 space-y-3 text-xs">
+          {/* Formato */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPaperFormat("80mm")}
+              className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition ${
+                paperFormat === "80mm"
+                  ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                  : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+              }`}
+            >
+              <Receipt className="w-3.5 h-3.5" />
+              80 mm
+            </button>
+            <button
+              type="button"
+              onClick={() => setPaperFormat("a4")}
+              className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition ${
+                paperFormat === "a4"
+                  ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                  : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              A4
+            </button>
+          </div>
+
+          {/* Orientação */}
+          {paperFormat === "80mm" && (
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                onClick={() => setPaperFormat("80mm")}
-                className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition ${
-                  paperFormat === "80mm"
-                    ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                onClick={() => setTicketOrientation("landscape")}
+                className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition ${
+                  ticketOrientation === "landscape"
+                    ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
                     : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
                 }`}
               >
-                <Receipt className="w-3.5 h-3.5" />
-                Bematech 80mm
+                <RotateCw className="w-3 h-3" />
+                Deitada
               </button>
               <button
                 type="button"
-                onClick={() => setPaperFormat("a4")}
-                className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold transition ${
-                  paperFormat === "a4"
+                onClick={() => setTicketOrientation("portrait")}
+                className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition ${
+                  ticketOrientation === "portrait"
                     ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
                     : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
                 }`}
               >
-                <FileText className="w-3.5 h-3.5" />
-                Folha A4
+                Em pé
               </button>
-            </div>
-          </div>
-
-          {/* Orientação da Comanda (Deitada padrão p/ economizar papel + letras gigantes!) */}
-          {paperFormat === "80mm" && (
-            <div className="space-y-1.5">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Orientação da Comanda
-              </label>
-              <div className="grid grid-cols-2 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setTicketOrientation("landscape")}
-                  className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition ${
-                    ticketOrientation === "landscape"
-                      ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
-                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <RotateCw className="w-3 h-3" />
-                  Deitada (Padrão)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTicketOrientation("portrait")}
-                  className={`flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition ${
-                    ticketOrientation === "portrait"
-                      ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
-                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
-                  }`}
-                >
-                  Em pé
-                </button>
-              </div>
-              <p className="text-[10px] text-slate-500">
-                <strong>Deitada</strong> gasta metade do papel e deixa a mesa e os nomes bem maiores.
-              </p>
             </div>
           )}
 
           {/* Resina + Operador */}
           <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Resina (opcional)
-              </label>
-              <input
-                type="text"
-                value={resin}
-                onChange={(e) => updateResin(e.target.value)}
-                placeholder="Ex.: Dental Cinza"
-                className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                Operador (opcional)
-              </label>
-              <input
-                type="text"
-                value={operator}
-                onChange={(e) => updateOperator(e.target.value)}
-                placeholder="Seu nome"
-                className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-2.5 py-1.5 text-xs focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-          </div>
-
-          {/* Observação */}
-          <div className="space-y-1">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Observação para o Setor (opcional)
-            </label>
             <input
               type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Ex.: Urgente entrega 17h / Conferir troquel"
-              className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-1.5 text-xs focus:outline-none focus:border-cyan-400"
+              value={resin}
+              onChange={(e) => updateResin(e.target.value)}
+              placeholder="Resina (opcional)"
+              className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-2.5 py-2 text-xs focus:outline-none focus:border-cyan-400"
+            />
+            <input
+              type="text"
+              value={operator}
+              onChange={(e) => updateOperator(e.target.value)}
+              placeholder="Operador (opcional)"
+              className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-2.5 py-2 text-xs focus:outline-none focus:border-cyan-400"
             />
           </div>
 
-          {/* Status do vínculo da Mesa na Fila (QR Code inteligente p/ leitor Honeywell!) */}
+          {/* Observação */}
+          <input
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Observação (opcional)"
+            className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2 text-xs focus:outline-none focus:border-cyan-400"
+          />
+
+          {/* Vínculo QR + Fila */}
           {includeQr && (
             linkedBatch ? (
-              <div className="rounded-xl bg-emerald-950/40 border border-emerald-500/40 p-2.5 text-[10.5px] text-emerald-200 space-y-1">
-                <div className="font-bold flex items-center gap-1.5 text-emerald-300">
-                  <ScanLine className="w-3.5 h-3.5" />
-                  QR Honeywell vinculado à Fila{linkedBatch.batchNumber ? ` (Mesa #${linkedBatch.batchNumber})` : ""}
-                </div>
-                <p className="text-[10px] text-emerald-200/80 leading-snug">
-                  1º bipe → abre esta mesa na Fila · 2º bipe → escolhe resina e inicia ({printerName}) · 3º bipe → finaliza a impressão!
-                </p>
+              <div className="rounded-xl bg-emerald-950/40 border border-emerald-500/40 px-3 py-2 text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                <ScanLine className="w-3.5 h-3.5 shrink-0" />
+                QR vinculado{linkedBatch.batchNumber ? ` · Mesa #${linkedBatch.batchNumber}` : " à Fila"}
               </div>
             ) : onEnsureSentToQueue ? (
-              <div className="rounded-xl bg-slate-950 border border-cyan-500/35 p-2.5 space-y-2">
+              <div className="rounded-xl bg-slate-950 border border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => setAutoSendToQueue((v) => !v)}
-                  className="w-full flex items-center justify-between gap-2 text-left"
+                  className="flex items-center gap-2 text-[11px] font-semibold text-cyan-200 text-left"
                 >
-                  <span className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-200">
-                    <ScanLine className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    Enviar mesa p/ Fila ao imprimir (QR Honeywell)
-                  </span>
                   <span
                     className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
                       autoSendToQueue ? "bg-cyan-400 border-cyan-400 text-slate-950" : "border-slate-600"
@@ -513,21 +475,17 @@ export function ThermalReceiptModal({
                   >
                     {autoSendToQueue && <Check className="w-3 h-3 stroke-[3]" />}
                   </span>
+                  Enviar p/ Fila ao imprimir
                 </button>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] text-slate-400 leading-snug">
-                    Garante que o QR aponte direto para esta mesa ({printerName}) na Fila.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleManualSendToQueueNow}
-                    disabled={sendingQueueNow}
-                    className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-[10px] font-bold transition disabled:opacity-50"
-                  >
-                    <Send className="w-3 h-3" />
-                    {sendingQueueNow ? "Enviando..." : "Vincular agora"}
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={handleManualSendToQueueNow}
+                  disabled={sendingQueueNow}
+                  className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 text-[10px] font-bold transition disabled:opacity-50"
+                >
+                  <Send className="w-3 h-3" />
+                  {sendingQueueNow ? "..." : "Vincular"}
+                </button>
               </div>
             ) : null
           )}
@@ -538,9 +496,9 @@ export function ThermalReceiptModal({
             onClick={() => setIncludeQr((v) => !v)}
             className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition"
           >
-              <span className="flex items-center gap-2 text-slate-200 font-semibold">
+            <span className="flex items-center gap-2 text-slate-200 font-semibold">
               <QrCode className="w-3.5 h-3.5 text-cyan-400" />
-              Incluir QR Code para abrir o sistema
+              QR Code
             </span>
             <span
               className={`w-4 h-4 rounded flex items-center justify-center border ${
@@ -551,24 +509,7 @@ export function ThermalReceiptModal({
             </span>
           </button>
 
-          {/* Dica rápida Bematech */}
-          <div className="rounded-xl bg-cyan-950/30 border border-cyan-500/30 p-2.5 text-[10px] text-cyan-200/90 leading-relaxed">
-            {paperFormat === "80mm" && webSerialReady ? (
-              <>
-                <strong>Sem driver do Windows!</strong> Clique em{" "}
-                <strong>Imprimir Direto USB (Bematech)</strong> e escolha a porta{" "}
-                <strong>Dispositivo Serial USB (COM)</strong> uma única vez — imprime o mapa e aciona a guilhotina direto!
-              </>
-            ) : (
-              <>
-                <strong>Dica Bematech MP-4200 TH:</strong> na janela de impressão, selecione a{" "}
-                <strong>Bematech MP-4200 TH</strong>, deixe <strong>Margens: Nenhuma</strong> e{" "}
-                <strong>Escala: 100%</strong>.
-              </>
-            )}
-          </div>
-
-          {/* Botões de impressão (USB Direto + Spooler Windows) */}
+          {/* Botões de impressão */}
           <div className="space-y-2 pt-1">
             {paperFormat === "80mm" && webSerialReady && (
               <Button
@@ -578,9 +519,7 @@ export function ThermalReceiptModal({
                 className="w-full bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-black rounded-full h-10 text-xs gap-2 shadow-lg"
               >
                 <Usb className="w-4 h-4" />
-                {usbPrinting
-                  ? `Imprimindo na Bematech... ${usbProgress}%`
-                  : "Imprimir Direto USB (Bematech — Sem Driver)"}
+                {usbPrinting ? `Imprimindo... ${usbProgress}%` : "Imprimir Bematech (USB)"}
               </Button>
             )}
 
@@ -601,9 +540,9 @@ export function ThermalReceiptModal({
                   ? "Enviando..."
                   : paperFormat === "80mm"
                   ? webSerialReady
-                    ? "Via Windows / PDF"
-                    : "Imprimir na Bematech (80mm)"
-                  : "Imprimir em A4"}
+                    ? "Windows / PDF"
+                    : "Imprimir 80mm"
+                  : "Imprimir A4"}
               </Button>
               {paperFormat === "80mm" && webSerialReady && (
                 <Button
@@ -611,10 +550,10 @@ export function ThermalReceiptModal({
                   variant="outline"
                   onClick={() => handlePrintDirectUsb(true)}
                   disabled={usbPrinting || printing || placed.length === 0}
-                  title="Escolher manualmente outra porta COM USB"
+                  title="Trocar porta COM USB"
                   className="rounded-full h-9 border-slate-700 text-slate-300 hover:bg-slate-800 text-[11px] px-3"
                 >
-                  Trocar COM
+                  COM
                 </Button>
               )}
               <Button
@@ -629,40 +568,32 @@ export function ThermalReceiptModal({
           </div>
         </div>
 
-        {/* Coluna Direita: Prévia fiel em papel térmico branco 80mm! */}
+        {/* Coluna Direita: Prévia */}
         <div className="lg:col-span-8 flex flex-col items-center justify-start bg-slate-950/80 border border-slate-800 rounded-2xl p-4 max-h-[70vh] overflow-y-auto">
           <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-3">
             <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold flex items-center gap-1.5">
               <Receipt className="w-3.5 h-3.5 text-cyan-400" />
-              Prévia Real ({paperFormat === "80mm" ? (ticketOrientation === "landscape" ? "Bematech 80 mm · Deitada" : "Bematech 80 mm · Em pé") : "Folha A4"})
+              Prévia ({paperFormat === "80mm" ? (ticketOrientation === "landscape" ? "Deitada" : "Em pé") : "A4"})
             </div>
             {paperFormat === "80mm" && paperLengthCm !== null && (
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                ~{paperLengthCm.toFixed(1).replace(".", ",")} cm de papel
+                ~{paperLengthCm.toFixed(1).replace(".", ",")} cm
               </span>
             )}
           </div>
 
-          {/* Tira de papel branco térmico fiel ao bitmap enviado à cabeça térmica! */}
           {paperFormat === "80mm" && thermalPreviewUrl ? (
-            <div className="w-full flex flex-col items-center">
-              <div
-                className={`bg-white shadow-2xl rounded-sm border border-slate-300 p-2 ${
-                  ticketOrientation === "landscape" ? "w-full max-w-[660px]" : "w-[308px]"
-                }`}
-              >
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={thermalPreviewUrl}
-                  alt="Prévia exata da comanda térmica 80 mm"
-                  className="w-full h-auto block"
-                />
-              </div>
-              {ticketOrientation === "landscape" && (
-                <p className="mt-2.5 text-[10.5px] text-slate-400 text-center">
-                  Na Bematech 80 mm ela sai girada automaticamente ao longo da bobina (cartão horizontal de 72 mm de altura).
-                </p>
-              )}
+            <div
+              className={`bg-white shadow-2xl rounded-sm border border-slate-300 p-2 ${
+                ticketOrientation === "landscape" ? "w-full max-w-[660px]" : "w-[308px]"
+              }`}
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={thermalPreviewUrl}
+                alt="Prévia da comanda térmica 80 mm"
+                className="w-full h-auto block"
+              />
             </div>
           ) : (
             <div

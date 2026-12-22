@@ -25,10 +25,6 @@ import {
   type PlacedItem,
 } from "@/lib/plate-nesting";
 import {
-  buildMultiObject3mf,
-  buildSeparateStlsZip,
-} from "@/lib/plate-export";
-import {
   JIGSAW_PRESETS,
   buildRotatedPlacedPixels,
   checkPlateCollisions,
@@ -76,9 +72,8 @@ import {
   ShieldAlert,
   CheckCircle2,
   Puzzle,
-  Package,
-  Boxes,
   Receipt,
+  SlidersHorizontal,
 } from "lucide-react";
 
 interface UploadModel {
@@ -142,12 +137,13 @@ export default function MontagemPage() {
   const [viewMode, setViewMode] = useState<"2d" | "3d">("2d");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [lockedById, setLockedById] = useState<Record<string, LockedPlacement>>({});
+  const [showPlateSettings, setShowPlateSettings] = useState(false);
 
   // Ações de exportação e fila
   const [knownClinics, setKnownClinics] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
   const [building, setBuilding] = useState(false);
-  const [buildingMode, setBuildingMode] = useState<"3mf" | "zip" | "stl" | "supports" | null>(null);
+  const [buildingMode, setBuildingMode] = useState<"stl" | "supports" | null>(null);
   const [sendingToQueue, setSendingToQueue] = useState(false);
   const [worksheetOpen, setWorksheetOpen] = useState(false);
   const [sentBatchesByKey, setSentBatchesByKey] = useState<Record<string, LinkedQueueBatchInfo>>({});
@@ -798,85 +794,7 @@ export default function MontagemPage() {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   };
 
-  /** Exportação principal: .3MF Multi-Objeto (1 único arquivo onde CADA paciente vem separado e móvel!) */
-  const download3mf = async () => {
-    const info = getExportableParts();
-    if (!info) return;
-    setBuilding(true);
-    setBuildingMode("3mf");
-    try {
-      await new Promise((r) => setTimeout(r, 25));
-      const bytes = await buildMultiObject3mf(
-        info.withGeo.map((p) => ({
-          positions: trianglesById.current.get(p.id)!,
-          x: p.x,
-          y: p.y,
-          angle: p.angle,
-          dropToBed: true,
-          name: displayLabelById.get(p.id) || fullLabelById.get(p.id) || p.label,
-        })),
-        {
-          plateW: effW,
-          plateD: effD,
-          plateLabel: `${printer?.name || "Mesa"} — Mesa ${activePlateIdx + 1}`,
-        }
-      );
-      const blob = new Blob([bytes as BlobPart], { type: "model/3mf" });
-      triggerDownload(blob, `mesa-${info.printerSlug}${info.plateTag}-separados-${info.stamp}.3mf`);
-      if (info.missing.length > 0) {
-        toast.warning(
-          `3MF baixado com ${info.withGeo.length} modelo(s) separados. ${info.missing.length} sem STL ficaram de fora.`
-        );
-      } else {
-        toast.success(
-          `Mesa ${activePlateIdx + 1} (.3MF) baixada com ${info.withGeo.length} modelos SEPARADOS — você pode mover e editar cada um no fatiador!`
-        );
-      }
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Falha ao gerar o arquivo 3MF.");
-    } finally {
-      setBuilding(false);
-      setBuildingMode(null);
-    }
-  };
-
-  /** Exportação universal: .ZIP com 1 arquivo .STL individual por paciente (já girado e posicionado!) */
-  const downloadSeparateZip = async () => {
-    const info = getExportableParts();
-    if (!info) return;
-    setBuilding(true);
-    setBuildingMode("zip");
-    try {
-      await new Promise((r) => setTimeout(r, 25));
-      const bytes = buildSeparateStlsZip(
-        info.withGeo.map((p) => ({
-          positions: trianglesById.current.get(p.id)!,
-          x: p.x,
-          y: p.y,
-          angle: p.angle,
-          dropToBed: true,
-          name: displayLabelById.get(p.id) || fullLabelById.get(p.id) || p.label,
-        })),
-        {
-          plateW: effW,
-          plateD: effD,
-          plateLabel: `${printer?.name || "Mesa"} — Mesa ${activePlateIdx + 1}`,
-        }
-      );
-      const blob = new Blob([bytes as BlobPart], { type: "application/zip" });
-      triggerDownload(blob, `mesa-${info.printerSlug}${info.plateTag}-stls-separados-${info.stamp}.zip`);
-      toast.success(
-        `ZIP baixado com ${info.withGeo.length} arquivos .STL separados (1 por paciente, já girados e em Z=0)!`
-      );
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Falha ao gerar o ZIP de STLs.");
-    } finally {
-      setBuilding(false);
-      setBuildingMode(null);
-    }
-  };
-
-  /** Exportação clássica opcional: .STL único fundido */
+  /** Exportação da mesa inteira em 1 único arquivo .STL */
   const downloadStl = async () => {
     const info = getExportableParts();
     if (!info) return;
@@ -894,13 +812,13 @@ export default function MontagemPage() {
         }))
       );
       const blob = new Blob([buffer], { type: "model/stl" });
-      triggerDownload(blob, `mesa-${info.printerSlug}${info.plateTag}-unificado-${info.stamp}.stl`);
+      triggerDownload(blob, `mesa-${info.printerSlug}${info.plateTag}-${info.stamp}.stl`);
       if (info.missing.length > 0) {
         toast.warning(
-          `STL unificado baixado com ${info.withGeo.length} modelo(s). ${info.missing.length} sem STL ficaram de fora.`
+          `Mesa baixada com ${info.withGeo.length} modelo(s). ${info.missing.length} sem STL ficaram de fora.`
         );
       } else {
-        toast.success(`STL unificado da Mesa ${activePlateIdx + 1} baixado (${info.withGeo.length} peças)!`);
+        toast.success(`Mesa ${activePlateIdx + 1} baixada (${info.withGeo.length} modelos).`);
       }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Falha ao gerar o arquivo.");
@@ -1123,20 +1041,12 @@ export default function MontagemPage() {
   return (
     <AppShell>
       <div className="space-y-4 max-w-6xl mx-auto">
-        {/* Cabeçalho */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
-              <Puzzle className="w-5 h-5 text-cyan-400" />
-              Montagem de Mesa
-              <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                Quebra-Cabeça v2
-              </span>
-            </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Encaixe automático pelo contorno real em 360° (rente à mesa, sem desperdício de borda) com múltiplas mesas e ajuste manual.
-            </p>
-          </div>
+        {/* Cabeçalho limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight flex items-center gap-2">
+            <Puzzle className="w-5 h-5 text-cyan-400" />
+            Montagem de Mesa
+          </h1>
           <div className="flex items-center gap-2 flex-wrap">
             <Button
               size="sm"
@@ -1144,16 +1054,16 @@ export default function MontagemPage() {
               onClick={() => setWorksheetOpen(true)}
               disabled={!activePlate || activePlate.placed.length === 0}
               className="gap-1.5 font-bold border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 rounded-full text-xs h-9 px-3.5 disabled:opacity-40"
-              title="Imprimir comanda da mesa na Bematech MP-4200 TH (80 mm) ou folha A4 com pacientes e desenho da mesa"
+              title="Imprimir comanda na Bematech 80 mm ou A4"
             >
               <Receipt className="w-4 h-4 text-cyan-300" />
-              Imprimir Comanda
+              Comanda
             </Button>
             <Button
               size="sm"
               onClick={handleSendToQueue}
               disabled={!activePlate || activePlate.placed.length === 0 || sendingToQueue}
-              className="gap-1.5 font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40 shadow-sm"
+              className="gap-1.5 font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-full text-xs h-9 px-3.5 disabled:opacity-40 shadow-sm"
             >
               <Send className="w-4 h-4" />
               {sendingToQueue ? "Enviando..." : "Enviar p/ Fila"}
@@ -1162,34 +1072,49 @@ export default function MontagemPage() {
               size="sm"
               onClick={sendToSupports}
               disabled={!activePlate || activePlate.placed.length === 0 || building}
-              className="gap-1.5 font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40"
+              className="gap-1.5 font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full text-xs h-9 px-3.5 disabled:opacity-40"
             >
               <Anchor className="w-4 h-4" />
-              Adicionar Suportes
+              {buildingMode === "supports" ? "Abrindo..." : "Suportes"}
             </Button>
             <Button
               size="sm"
-              onClick={download3mf}
+              onClick={downloadStl}
               disabled={!activePlate || activePlate.placed.length === 0 || building}
-              className="gap-1.5 font-bold bg-white hover:bg-slate-200 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40"
+              className="gap-1.5 font-bold bg-white hover:bg-slate-200 text-slate-950 rounded-full text-xs h-9 px-4 disabled:opacity-40 shadow-sm"
+              title="Baixar a mesa inteira em 1 arquivo .STL pronto para o fatiador"
             >
-              <Boxes className="w-4 h-4" />
-              {buildingMode === "3mf" ? "Gerando .3MF..." : "Baixar Separados (.3MF)"}
+              <Download className="w-4 h-4" />
+              {buildingMode === "stl" ? "Gerando..." : "Baixar Mesa (.STL)"}
             </Button>
           </div>
         </div>
 
-        {/* Linha superior: 1. Chapa & Perfis | 2. Modelos */}
+        {/* Linha superior: Impressora | Modelos */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* 1. Chapa & Modo de Encaixe */}
+          {/* 1. Impressora & Encaixe */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 space-y-3 h-fit">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                <Printer className="w-4 h-4 text-cyan-400" /> 1. Chapa e Modo de Encaixe
+                <Printer className="w-4 h-4 text-cyan-400" /> Impressora
               </p>
-              <span className="text-[11px] font-mono text-cyan-300 font-semibold">
-                {effW} × {effD} mm
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-mono text-cyan-300 font-semibold">
+                  {effW} × {effD} mm
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowPlateSettings((v) => !v)}
+                  className={`flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-full border transition ${
+                    showPlateSettings
+                      ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-200"
+                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  Ajustes
+                </button>
+              </div>
             </div>
 
             {loadingPrinters ? (
@@ -1200,7 +1125,7 @@ export default function MontagemPage() {
                 onChange={(e) => setPrinterId(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-cyan-400"
               >
-                <option value="">Selecione uma impressora (ou use medida rápida)...</option>
+                <option value="">Selecionar impressora...</option>
                 {printers.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name} — {p.brand} {p.model}
@@ -1209,154 +1134,150 @@ export default function MontagemPage() {
               </select>
             )}
 
-            {/* Atalhos rápidos de chapa quando o usuário quer testar outra mesa */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[10px] text-slate-500">Chapas rápidas:</span>
-              {QUICK_PLATES.map((qp) => (
-                <button
-                  key={qp.label}
-                  type="button"
-                  onClick={() => {
-                    setPlateW(String(qp.w));
-                    setPlateD(String(qp.d));
-                    setPlateH(String(qp.h));
-                  }}
-                  className={`text-[10px] px-2 py-0.5 rounded-full border transition ${
-                    Math.abs(effW - qp.w) < 0.2 && Math.abs(effD - qp.d) < 0.2
-                      ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-300 font-semibold"
-                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
-                  }`}
-                >
-                  {qp.label}
-                </button>
-              ))}
+            {/* 3 Perfis rápidos */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {JIGSAW_PRESETS.map((pr) => {
+                const active = activePresetId === pr.id;
+                return (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    onClick={() => applyPreset(pr.id)}
+                    title={pr.description}
+                    className={`text-left px-2.5 py-2 rounded-xl border transition ${
+                      active
+                        ? "bg-cyan-500/15 border-cyan-500/50 text-white"
+                        : "bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                    }`}
+                  >
+                    <span className="block text-[11px] font-bold truncate">{pr.shortLabel}</span>
+                    <span className="block text-[10px] text-slate-400 font-mono">
+                      {String(pr.gap).replace(".", ",")} mm
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { label: "Largura X (mm)", value: plateW, placeholder: String(effW), set: setPlateW },
-                { label: "Profund. Y (mm)", value: plateD, placeholder: String(effD), set: setPlateD },
-                { label: "Altura Z (mm)", value: plateH, placeholder: String(effH), set: setPlateH },
-              ].map((f) => (
-                <div key={f.label}>
-                  <label className="text-[10px] text-slate-400 block mb-1">{f.label}</label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.1"
-                    placeholder={f.placeholder}
-                    value={f.value}
-                    onChange={(e) => f.set(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-2.5 py-1.5 text-sm focus:outline-none focus:border-cyan-400"
-                  />
+            {/* Ajustes avançados (recolhidos por padrão p/ tela limpa!) */}
+            {showPlateSettings && (
+              <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {QUICK_PLATES.map((qp) => (
+                    <button
+                      key={qp.label}
+                      type="button"
+                      onClick={() => {
+                        setPlateW(String(qp.w));
+                        setPlateD(String(qp.d));
+                        setPlateH(String(qp.h));
+                      }}
+                      className={`text-[10px] px-2 py-0.5 rounded-full border transition ${
+                        Math.abs(effW - qp.w) < 0.2 && Math.abs(effD - qp.d) < 0.2
+                          ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-300 font-semibold"
+                          : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {qp.label}
+                    </button>
+                  ))}
                 </div>
-              ))}
-            </div>
 
-            {/* Perfis rápidos de densidade (Quebra-Cabeça vs Suportes vs Balsas Separadas) */}
-            <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-slate-300">Perfil de Folga</span>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { label: "X (mm)", value: plateW, placeholder: String(effW), set: setPlateW },
+                    { label: "Y (mm)", value: plateD, placeholder: String(effD), set: setPlateD },
+                    { label: "Z (mm)", value: plateH, placeholder: String(effH), set: setPlateH },
+                  ].map((f) => (
+                    <div key={f.label}>
+                      <label className="text-[10px] text-slate-400 block mb-1">{f.label}</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        placeholder={f.placeholder}
+                        value={f.value}
+                        onChange={(e) => f.set(e.target.value)}
+                        className="w-full bg-slate-950 border border-slate-700 text-white rounded-xl px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2.5">
+                    <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                      Folga
+                      <input
+                        type="number"
+                        min={1}
+                        max={10}
+                        step={0.5}
+                        value={gap}
+                        onChange={(e) => setGap(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-xs font-mono"
+                      />
+                    </label>
+                    <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
+                      Borda
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={10}
+                        step={0.5}
+                        value={margin}
+                        onChange={(e) => setMargin(Math.max(0.5, Number(e.target.value) || 0.5))}
+                        className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-xs font-mono"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setAngleMode("free")}
+                      className={`px-2 py-1 rounded-md font-semibold transition ${
+                        angleMode === "free"
+                          ? "bg-cyan-500/20 text-cyan-300"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      360°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAngleMode("orthogonal")}
+                      className={`px-2 py-1 rounded-md font-semibold transition ${
+                        angleMode === "orthogonal"
+                          ? "bg-slate-800 text-white"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      90°
+                    </button>
+                  </div>
+                </div>
+
                 {printer && (
                   <button
                     type="button"
                     onClick={savePlate}
                     disabled={savingPlate}
-                    className="text-[10px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-semibold"
+                    className="text-[11px] text-cyan-400 hover:text-cyan-300 flex items-center gap-1 font-semibold"
                   >
                     <Ruler className="w-3 h-3" />
                     {savingPlate ? "Salvando..." : "Salvar medida na impressora"}
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                {JIGSAW_PRESETS.map((pr) => {
-                  const active = activePresetId === pr.id;
-                  return (
-                    <button
-                      key={pr.id}
-                      type="button"
-                      onClick={() => applyPreset(pr.id)}
-                      title={pr.description}
-                      className={`text-left px-2.5 py-2 rounded-xl border transition ${
-                        active
-                          ? "bg-cyan-500/15 border-cyan-500/50 text-white"
-                          : "bg-slate-950/70 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
-                      }`}
-                    >
-                      <span className="block text-[11px] font-bold truncate">{pr.shortLabel}</span>
-                      <span className="block text-[10px] text-slate-400 font-mono">
-                        {String(pr.gap).replace(".", ",")} / {String(pr.margin).replace(".", ",")} mm
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Ajuste fino de folga, margem e rotação */}
-            <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                  Folga (mm)
-                  <input
-                    type="number"
-                    min={1}
-                    max={10}
-                    step={0.5}
-                    value={gap}
-                    onChange={(e) => setGap(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-xs font-mono"
-                    title="Folga circular exata entre modelos (mínimo 1,0 mm anti-fusão)"
-                  />
-                </label>
-                <label className="text-[11px] text-slate-400 flex items-center gap-1.5">
-                  Borda (mm)
-                  <input
-                    type="number"
-                    min={0.5}
-                    max={10}
-                    step={0.5}
-                    value={margin}
-                    onChange={(e) => setMargin(Math.max(0.5, Number(e.target.value) || 0.5))}
-                    className="w-14 bg-slate-950 border border-slate-700 text-white rounded-lg px-1.5 py-1 text-xs font-mono"
-                    title="Margem livre nas 4 bordas da chapa (sem perda dupla)"
-                  />
-                </label>
-              </div>
-
-              <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[10px]">
-                <button
-                  type="button"
-                  onClick={() => setAngleMode("free")}
-                  className={`px-2 py-1 rounded-md font-semibold transition ${
-                    angleMode === "free"
-                      ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/30"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  Livre 360°
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAngleMode("orthogonal")}
-                  className={`px-2 py-1 rounded-md font-semibold transition ${
-                    angleMode === "orthogonal"
-                      ? "bg-slate-800 text-white"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  Reto 90°
-                </button>
-              </div>
-            </div>
+            )}
           </div>
 
-          {/* 2. Modelos com Drag & Drop real */}
+          {/* 2. Modelos */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 space-y-2.5 h-fit">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                <Upload className="w-4 h-4 text-cyan-400" /> 2. Modelos ({models.length})
+                <Upload className="w-4 h-4 text-cyan-400" /> Modelos ({models.length})
               </p>
               {models.length > 0 && (
                 <button
@@ -1365,7 +1286,7 @@ export default function MontagemPage() {
                   className="text-[11px] text-slate-400 hover:text-rose-400 flex items-center gap-1 transition"
                 >
                   <Trash2 className="w-3 h-3" />
-                  Limpar todos
+                  Limpar
                 </button>
               )}
             </div>
@@ -1396,20 +1317,15 @@ export default function MontagemPage() {
                 setIsDragOver(false);
                 addFiles(e.dataTransfer.files);
               }}
-              className={`w-full border-2 border-dashed rounded-2xl p-4 text-center text-xs transition cursor-pointer ${
+              className={`w-full border-2 border-dashed rounded-2xl p-3.5 text-center text-xs transition cursor-pointer ${
                 isDragOver
                   ? "border-cyan-400 bg-cyan-500/10 text-cyan-200"
                   : "border-slate-700 hover:border-cyan-500 text-slate-300 bg-slate-950/30"
               }`}
             >
               <p className="font-semibold">
-                {isDragOver
-                  ? "Solte os arquivos aqui para encaixar na mesa!"
-                  : "Arraste e solte os STLs aqui ou clique para selecionar"}
+                {isDragOver ? "Solte os arquivos aqui" : "Arraste STLs aqui ou clique"}
               </p>
-              <span className="block text-[10px] text-slate-500 mt-1">
-                100% local no navegador — lê o contorno exato em 0,5 mm e assenta a base rente à chapa
-              </span>
             </div>
 
             <input
@@ -1427,181 +1343,184 @@ export default function MontagemPage() {
             {parsingCount > 0 && (
               <p className="text-[11px] text-cyan-300 flex items-center gap-1.5">
                 <RefreshCw className="w-3 h-3 animate-spin" />
-                Lendo geometria 3D em alta resolução... ({parsingCount})
+                Lendo modelos... ({parsingCount})
               </p>
             )}
 
-            <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-              {models.length === 0 && (
-                <p className="text-[11px] text-slate-500 text-center py-4">
-                  Jogue 9, 12 ou mais modelos de uma vez — o sistema monta o quebra-cabeça sozinho e cria Mesa 2 se precisar.
-                </p>
-              )}
-              {models.map((m) => {
-                const s = sized(m);
-                const plateIdx = plateIndexByModelId.get(m.id);
-                const isSelected = selectedId === m.id;
-                const isLocked = lockedIdSet.has(m.id);
-                return (
-                  <div
-                    key={m.id}
-                    onClick={() => {
-                      if (plateIdx !== undefined) {
-                        setActivePlateIdx(plateIdx);
-                        setSelectedId(m.id);
-                      }
-                    }}
-                    className={`flex items-center gap-2 text-xs border rounded-xl px-2.5 py-1.5 transition cursor-pointer ${
-                      isSelected
-                        ? "bg-cyan-500/10 border-cyan-500/40"
-                        : "bg-slate-950/60 border-slate-800 hover:border-slate-700"
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="font-bold text-white truncate">{m.patient}</p>
-                        {(m.teeth || m.arch) && (
-                          <span
-                            className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold border ${
-                              m.arch === "INF"
-                                ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
-                                : "bg-sky-500/15 text-sky-300 border-sky-500/30"
-                            }`}
-                          >
-                            {m.arch && m.teeth ? `${m.arch} · ${m.teeth}` : m.teeth || m.arch}
-                          </span>
-                        )}
-                        {m.orderCode && (
-                          <span className="text-[9px] px-1.5 py-0.2 rounded font-mono bg-slate-800/90 text-slate-300 border border-slate-700">
-                            OS {m.orderCode}
-                          </span>
-                        )}
-                        {(() => {
-                          const b = getWorkTypeBadgeInfo(m.workType);
-                          return (
-                            <span className={`text-[9px] px-1.5 py-0.2 rounded font-semibold border ${b.badgeClass}`}>
-                              {b.label}
-                            </span>
-                          );
-                        })()}
-                        {m.version && (
-                          <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                            {m.version.toUpperCase()}
-                          </span>
-                        )}
-                        {plateIdx !== undefined && multiResult && multiResult.plates.length > 1 && (
-                          <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                            Mesa {plateIdx + 1}
-                          </span>
-                        )}
-                        {isLocked && (
-                          <span className="text-[9px] px-1 py-0.2 rounded font-bold bg-amber-500/20 text-amber-300 flex items-center gap-0.5">
-                            <Lock className="w-2.5 h-2.5" />
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[10px] text-slate-500 truncate">
-                        {m.clinic ? `${m.clinic} · ` : ""}{m.name}
-                      </p>
-                    </div>
-                    {s ? (
-                      <span className="text-slate-300 shrink-0 text-[11px] font-mono">
-                        {fmtMm(s.w)} × {fmtMm(s.d)}
-                      </span>
-                    ) : m.error ? (
-                      <span className="text-rose-300 text-[10px] shrink-0">erro</span>
-                    ) : m.parsing ? (
-                      <span className="text-slate-500 text-[10px] shrink-0">lendo...</span>
-                    ) : (
-                      <span className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="number"
-                          min={0}
-                          placeholder="L"
-                          value={m.manualW}
-                          onChange={(e) =>
-                            setModels((prev) =>
-                              prev.map((p) => (p.id === m.id ? { ...p, manualW: e.target.value } : p))
-                            )
-                          }
-                          className="w-12 bg-slate-900 border border-slate-700 text-white rounded-lg px-1.5 py-0.5 text-[11px]"
-                        />
-                        <span className="text-slate-500">×</span>
-                        <input
-                          type="number"
-                          min={0}
-                          placeholder="P"
-                          value={m.manualD}
-                          onChange={(e) =>
-                            setModels((prev) =>
-                              prev.map((p) => (p.id === m.id ? { ...p, manualD: e.target.value } : p))
-                            )
-                          }
-                          className="w-12 bg-slate-900 border border-slate-700 text-white rounded-lg px-1.5 py-0.5 text-[11px]"
-                        />
-                      </span>
-                    )}
-
-                    {trianglesById.current.has(m.id) && (
-                      <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          onClick={() => alignModelStraight(m.id)}
-                          className="text-slate-400 hover:text-emerald-400 p-1 rounded hover:bg-slate-800 transition"
-                          title="Assentar base reta rente à mesa (Z=0)"
-                        >
-                          <Compass className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => flipModel(m.id)}
-                          className="text-slate-400 hover:text-amber-400 p-1 rounded hover:bg-slate-800 transition"
-                          title="Virar 180° (cima/baixo)"
-                        >
-                          <RotateCw className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => downloadSingleModel(m.id, m.name)}
-                          className="text-slate-400 hover:text-cyan-400 p-1 rounded hover:bg-slate-800 transition"
-                          title="Baixar este modelo individual (.stl)"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeModel(m.id);
+            {models.length > 0 && (
+              <div className="space-y-1 max-h-56 overflow-y-auto pr-1">
+                {models.map((m) => {
+                  const s = sized(m);
+                  const plateIdx = plateIndexByModelId.get(m.id);
+                  const isSelected = selectedId === m.id;
+                  const isLocked = lockedIdSet.has(m.id);
+                  return (
+                    <div
+                      key={m.id}
+                      onClick={() => {
+                        if (plateIdx !== undefined) {
+                          setActivePlateIdx(plateIdx);
+                          setSelectedId(m.id);
+                        }
                       }}
-                      className="text-slate-500 hover:text-rose-400 p-1 shrink-0"
-                      title="Remover arquivo"
+                      title={m.name}
+                      className={`flex items-center gap-2 text-xs border rounded-xl px-2.5 py-1.5 transition cursor-pointer ${
+                        isSelected
+                          ? "bg-cyan-500/10 border-cyan-500/40"
+                          : "bg-slate-950/60 border-slate-800 hover:border-slate-700"
+                      }`}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-bold text-white truncate">{m.patient}</p>
+                          {(m.teeth || m.arch) && (
+                            <span
+                              className={`text-[9px] px-1.5 py-0.2 rounded font-mono font-bold border ${
+                                m.arch === "INF"
+                                  ? "bg-violet-500/15 text-violet-300 border-violet-500/30"
+                                  : "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                              }`}
+                            >
+                              {m.arch && m.teeth ? `${m.arch} · ${m.teeth}` : m.teeth || m.arch}
+                            </span>
+                          )}
+                          {m.workType && (() => {
+                            const b = getWorkTypeBadgeInfo(m.workType);
+                            return (
+                              <span className={`text-[9px] px-1.5 py-0.2 rounded font-semibold border ${b.badgeClass}`}>
+                                {b.label}
+                              </span>
+                            );
+                          })()}
+                          {plateIdx !== undefined && multiResult && multiResult.plates.length > 1 && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded font-bold bg-cyan-500/15 text-cyan-300">
+                              M{plateIdx + 1}
+                            </span>
+                          )}
+                          {isLocked && <Lock className="w-2.5 h-2.5 text-amber-400" />}
+                        </div>
+                      </div>
+                      {s ? (
+                        <span className="text-slate-400 shrink-0 text-[10px] font-mono">
+                          {fmtMm(s.w)}×{fmtMm(s.d)}
+                        </span>
+                      ) : m.error ? (
+                        <span className="text-rose-300 text-[10px] shrink-0">erro</span>
+                      ) : m.parsing ? (
+                        <span className="text-slate-500 text-[10px] shrink-0">...</span>
+                      ) : (
+                        <span className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="L"
+                            value={m.manualW}
+                            onChange={(e) =>
+                              setModels((prev) =>
+                                prev.map((p) => (p.id === m.id ? { ...p, manualW: e.target.value } : p))
+                              )
+                            }
+                            className="w-11 bg-slate-900 border border-slate-700 text-white rounded-lg px-1 py-0.5 text-[11px]"
+                          />
+                          <span className="text-slate-500">×</span>
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="P"
+                            value={m.manualD}
+                            onChange={(e) =>
+                              setModels((prev) =>
+                                prev.map((p) => (p.id === m.id ? { ...p, manualD: e.target.value } : p))
+                              )
+                            }
+                            className="w-11 bg-slate-900 border border-slate-700 text-white rounded-lg px-1 py-0.5 text-[11px]"
+                          />
+                        </span>
+                      )}
+
+                      {trianglesById.current.has(m.id) && (
+                        <div className="flex items-center gap-0.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => alignModelStraight(m.id)}
+                            className="text-slate-400 hover:text-emerald-400 p-1 rounded hover:bg-slate-800 transition"
+                            title="Nivelar base na chapa"
+                          >
+                            <Compass className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => flipModel(m.id)}
+                            className="text-slate-400 hover:text-amber-400 p-1 rounded hover:bg-slate-800 transition"
+                            title="Virar 180°"
+                          >
+                            <RotateCw className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadSingleModel(m.id, m.name)}
+                            className="text-slate-400 hover:text-cyan-400 p-1 rounded hover:bg-slate-800 transition"
+                            title="Baixar STL individual"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeModel(m.id);
+                        }}
+                        className="text-slate-500 hover:text-rose-400 p-1 shrink-0"
+                        title="Remover"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {missingCount > 0 && (
-              <p className="text-[11px] text-amber-300">
-                {missingCount} sem medida — adicione o STL ou digite L×P.
-              </p>
+              <p className="text-[11px] text-amber-300">{missingCount} sem medida.</p>
             )}
           </div>
         </div>
 
-        {/* 3. Bancada Interativa da Mesa (Múltiplas Mesas + Editor 2D + Prévia 3D) */}
+        {/* Bancada Interativa 2D / 3D */}
         <div className="rounded-2xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
-          {/* Topo do card: título + abas de mesas + botões de otimização */}
-          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+          {/* Topo único: Mesas + 2D/3D + Ferramentas */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 flex-wrap">
-              <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                <LayoutGrid className="w-4 h-4 text-cyan-400" /> 3. Mapa da Chapa
-              </p>
+              <div className="flex items-center gap-0.5 bg-slate-950 border border-slate-800 rounded-full p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setViewMode("2d")}
+                  className={`flex items-center gap-1 px-3 py-1 rounded-full font-bold transition ${
+                    viewMode === "2d"
+                      ? "bg-cyan-500 text-slate-950"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  2D
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("3d")}
+                  className={`flex items-center gap-1 px-3 py-1 rounded-full font-bold transition ${
+                    viewMode === "3d"
+                      ? "bg-cyan-500 text-slate-950"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  3D
+                </button>
+              </div>
+
               {multiResult && multiResult.plates.length > 0 && (
                 <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-full p-0.5">
                   {multiResult.plates.map((pl, idx) => (
@@ -1614,7 +1533,7 @@ export default function MontagemPage() {
                       }}
                       className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
                         idx === activePlateIdx
-                          ? "bg-cyan-500 text-slate-950 shadow-sm"
+                          ? "bg-white text-slate-950"
                           : "text-slate-400 hover:text-white"
                       }`}
                     >
@@ -1632,10 +1551,10 @@ export default function MontagemPage() {
                 onClick={() => executePacking("turbo", true)}
                 disabled={packing || models.length === 0}
                 className="rounded-full border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 text-[11px] h-8 px-3 gap-1 font-bold"
-                title="Busca profunda com 72 ângulos de 5° e rearranjo intensivo para tentar caber ainda mais modelos"
+                title="Otimizar ainda mais o encaixe"
               >
                 <Zap className="w-3.5 h-3.5" />
-                Otimizar Mais (Turbo)
+                Turbo
               </Button>
               <Button
                 size="sm"
@@ -1643,7 +1562,6 @@ export default function MontagemPage() {
                 onClick={() => setRepackNonce((n) => n + 1)}
                 disabled={packing || models.length === 0}
                 className="rounded-full border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px] h-8 px-3 gap-1"
-                title="Reorganiza automaticamente todas as peças destravadas"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${packing ? "animate-spin" : ""}`} />
                 Reorganizar
@@ -1654,7 +1572,6 @@ export default function MontagemPage() {
                 onClick={handleCenterActivePlate}
                 disabled={!activePlate || activePlate.placed.length === 0}
                 className="rounded-full border-slate-700 text-slate-200 hover:bg-slate-800 text-[11px] h-8 px-3 gap-1"
-                title="Centraliza o conjunto atual na chapa"
               >
                 <AlignCenter className="w-3.5 h-3.5" />
                 Centralizar
@@ -1662,13 +1579,13 @@ export default function MontagemPage() {
             </div>
           </div>
 
-          {/* Barra de progresso ao vivo do Web Worker */}
+          {/* Barra de progresso */}
           {packing && (
             <div className="space-y-1 bg-slate-950/70 border border-cyan-500/30 rounded-xl px-3 py-2">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="text-cyan-300 font-semibold flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 animate-pulse" />
-                  {packStage || "Calculando melhor encaixe quebra-cabeça..."}
+                  {packStage || "Organizando mesa..."}
                 </span>
                 <span className="font-mono text-slate-400">{packProgress}%</span>
               </div>
@@ -1682,52 +1599,48 @@ export default function MontagemPage() {
           )}
 
           {!activePlate ? (
-            <div className="text-center py-10 text-xs text-slate-400 border border-dashed border-slate-800 rounded-xl bg-slate-950/30">
-              Adicione seus arquivos STL acima para visualizar o encaixe automático em quebra-cabeça.
+            <div className="text-center py-12 text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl bg-slate-950/30">
+              Adicione STLs acima para montar a mesa.
             </div>
           ) : (
             <>
-              {/* Faixa de métricas e alertas */}
-              <div className="flex items-center gap-2 text-[11px] flex-wrap">
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  {activePlate.placed.length} modelo(s) na Mesa {activePlateIdx + 1}
-                </span>
-                <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 font-bold">
-                  {Math.round(activePlate.utilization * 100)}% área sólida
-                </span>
-                {Number.isFinite(collisions.minClearanceMm) && activePlate.placed.length >= 2 && (
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full border font-mono font-semibold ${
-                      hasAnyConflict
-                        ? "bg-rose-500/20 border-rose-500/40 text-rose-300"
-                        : "bg-slate-800 border-slate-700 text-slate-300"
-                    }`}
-                  >
-                    Folga real mín.: {fmtMm(collisions.minClearanceMm)}
+              {/* Faixa compacta de resumo */}
+              <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {activePlate.placed.length} modelos
                   </span>
-                )}
-                {maxZ > 0 && (
-                  <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold">
-                    <Clock className="w-3.5 h-3.5 text-purple-400" />
-                    {printEstimate.formattedDuration} · Término {printEstimate.formattedCompletion} ({printEstimate.totalLayers} cam.)
+                  <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 font-semibold">
+                    {Math.round(activePlate.utilization * 100)}% área
                   </span>
-                )}
-                <span className="text-slate-400 font-mono">
-                  ~{estMB} MB · {activePlate.elapsedMs} ms
-                </span>
+                  {maxZ > 0 && (
+                    <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold">
+                      <Clock className="w-3 h-3 text-purple-400" />
+                      Fim {printEstimate.formattedCompletion} ({printEstimate.formattedDuration})
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={copyMap}
+                  className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1 transition"
+                  title="Copiar lista da mesa"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copied ? "Copiado" : "Copiar"}
+                </button>
               </div>
 
-              {/* Alerta de colisão ou saída da borda em tempo real */}
+              {/* Alerta de colisão ou saída da borda */}
               {hasAnyConflict && (
                 <div className="flex items-center gap-2 text-xs text-rose-200 bg-rose-950/60 border border-rose-500/40 rounded-xl px-3 py-2">
                   <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
                   <span>
-                    {collisions.collidingIds.size > 0 &&
-                      `${collisions.collidingIds.size} modelo(s) estão abaixo da folga mínima (${fmtMm(gap)}) ou se tocando. `}
-                    {collisions.outOfBoundsIds.size > 0 &&
-                      `${collisions.outOfBoundsIds.size} modelo(s) ultrapassam a margem de segurança da borda (${fmtMm(margin)}). `}
-                    Arraste ou gire as peças destacadas em vermelho, ou clique em <strong>Reorganizar</strong>.
+                    {collisions.collidingIds.size > 0 && `${collisions.collidingIds.size} encostando. `}
+                    {collisions.outOfBoundsIds.size > 0 && `${collisions.outOfBoundsIds.size} fora da borda. `}
+                    Ajuste as peças em vermelho ou clique em Reorganizar.
                   </span>
                 </div>
               )}
@@ -1736,8 +1649,8 @@ export default function MontagemPage() {
                 <div className="flex items-center gap-2 text-xs text-amber-200 bg-amber-950/40 border border-amber-500/40 rounded-xl px-3 py-2">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>
-                    {multiResult.unplaceable.length} modelo(s) excedem o tamanho físico da chapa ({effW}×{effD} mm) mesmo sozinhos:{" "}
-                    {multiResult.unplaceable.map((u) => labelById.get(u.id) || u.label).join(", ")}.
+                    Maior que a chapa ({effW}×{effD} mm):{" "}
+                    {multiResult.unplaceable.map((u) => labelById.get(u.id) || u.label).join(", ")}
                   </span>
                 </div>
               )}
@@ -1745,44 +1658,9 @@ export default function MontagemPage() {
               {heightWarn && (
                 <p className="text-[11px] text-rose-300 flex items-center gap-1">
                   <AlertTriangle className="w-3.5 h-3.5" />
-                  Modelo com {fmtMm(maxZ)} passa da altura útil ({fmtMm(effH)}).
+                  Altura {fmtMm(maxZ)} excede Z ({fmtMm(effH)}).
                 </p>
               )}
-
-              {/* Alternador Editor Quebra-Cabeça 2D vs Prévia Real 3D */}
-              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
-                <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setViewMode("2d")}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition ${
-                      viewMode === "2d"
-                        ? "bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <LayoutGrid className="w-3.5 h-3.5" />
-                    Editor Quebra-Cabeça (2D)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setViewMode("3d")}
-                    className={`flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition ${
-                      viewMode === "3d"
-                        ? "bg-cyan-500/20 text-cyan-300 font-bold border border-cyan-500/30"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    Prévia Real da Mesa (3D)
-                  </button>
-                </div>
-                <span className="text-[10px] text-slate-500 hidden sm:inline">
-                  {viewMode === "2d"
-                    ? "Clique numa peça para arrastar, girar ou travar posição"
-                    : "Arraste e gire os modelos direto em 3D · visualização 1:1 com o STL"}
-                </span>
-              </div>
 
               {/* Canvas Interativo 2D / 3D */}
               <PlateCanvas
@@ -1807,149 +1685,62 @@ export default function MontagemPage() {
                 onRemovePiece={removeModel}
               />
 
-              {/* Lista de peças posicionadas na mesa ativa + ações rápidas */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                <ol className="space-y-1 text-[11px] text-slate-300 max-h-48 overflow-y-auto pr-1">
-                  {activePlate.placed.map((p, i) => {
-                    const isSelected = p.id === selectedId;
-                    const isLocked = lockedIdSet.has(p.id);
-                    const hasErr =
-                      collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
-                    const pillName = displayLabelById.get(p.id) || p.label;
-                    const fullName = fullLabelById.get(p.id) || pillName;
-                    return (
-                      <li
-                        key={p.id}
-                        onClick={() => setSelectedId(p.id)}
-                        className={`flex items-center gap-2 px-2 py-1 rounded-lg cursor-pointer transition ${
-                          isSelected
-                            ? "bg-cyan-500/15 border border-cyan-500/40"
-                            : hasErr
-                            ? "bg-rose-950/40 border border-rose-500/40"
-                            : "hover:bg-slate-800/50 border border-transparent"
+              {/* Lista limpa dos modelos na mesa */}
+              <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 text-[11px] text-slate-300">
+                {activePlate.placed.map((p, i) => {
+                  const isSelected = p.id === selectedId;
+                  const isLocked = lockedIdSet.has(p.id);
+                  const hasErr =
+                    collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
+                  const pillName = displayLabelById.get(p.id) || p.label;
+                  const fullName = fullLabelById.get(p.id) || pillName;
+                  return (
+                    <li
+                      key={p.id}
+                      onClick={() => setSelectedId(p.id)}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl cursor-pointer transition border ${
+                        isSelected
+                          ? "bg-cyan-500/15 border-cyan-500/40"
+                          : hasErr
+                          ? "bg-rose-950/40 border-rose-500/40"
+                          : "bg-slate-950/50 border-slate-800/80 hover:border-slate-700"
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ background: hasErr ? "#fb7185" : PLATE_COLORS[i % PLATE_COLORS.length] }}
+                      />
+                      <span className="font-bold text-white truncate flex-1" title={fullName}>
+                        {pillName}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleLock(p.id);
+                        }}
+                        className={`p-0.5 rounded transition ${
+                          isLocked ? "text-amber-400" : "text-slate-500 hover:text-slate-200"
                         }`}
+                        title={isLocked ? "Destravar" : "Travar"}
                       >
-                        <span
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ background: hasErr ? "#fb7185" : PLATE_COLORS[i % PLATE_COLORS.length] }}
-                        />
-                        <span
-                          className="font-bold text-cyan-300 shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800"
-                          title={fullName}
-                        >
-                          {pillName}
-                        </span>
-                        <span className="font-medium text-slate-200 truncate flex-1" title={labelById.get(p.id)}>
-                          {fullName}
-                        </span>
-                        <span className="font-mono text-[10px] text-slate-400 shrink-0">
-                          x={p.x} y={p.y} · {p.angle}°
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleLock(p.id);
-                          }}
-                          className={`p-0.5 rounded transition ${
-                            isLocked ? "text-amber-400" : "text-slate-500 hover:text-slate-200"
-                          }`}
-                          title={isLocked ? "Destravar" : "Travar posição"}
-                        >
-                          {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            removeModel(p.id);
-                          }}
-                          className="p-0.5 rounded text-slate-500 hover:text-rose-400 transition"
-                          title="Remover este modelo da mesa"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ol>
-
-                <div className="flex flex-col gap-2 justify-start">
-                  <div className="flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      onClick={download3mf}
-                      disabled={building || activePlate.placed.length === 0}
-                      className="gap-1.5 font-bold bg-cyan-400 hover:bg-cyan-300 text-slate-950 rounded-full text-xs h-9 flex-1 disabled:opacity-40"
-                      title="1 único arquivo .3MF onde cada paciente vem como objeto separado na posição exata (dá para mover e apagar um por um no fatiador!)"
-                    >
-                      <Boxes className="w-4 h-4" />
-                      {buildingMode === "3mf"
-                        ? "Gerando .3MF..."
-                        : `Baixar Separados (.3MF)`}
-                    </Button>
-                    <Button
-                      size="sm"
-                      onClick={sendToSupports}
-                      disabled={building || activePlate.placed.length === 0}
-                      className="gap-1.5 font-bold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-full text-xs h-9 flex-1 disabled:opacity-40"
-                    >
-                      <Anchor className="w-4 h-4" />
-                      {buildingMode === "supports" ? "Preparando..." : "Suportes 3D"}
-                    </Button>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={downloadSeparateZip}
-                      disabled={building || activePlate.placed.length === 0}
-                      className="gap-1.5 font-bold rounded-full border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20 text-xs h-8 flex-1 disabled:opacity-40"
-                      title="Baixa uma pasta .ZIP com 1 arquivo .STL independente por paciente, já girado, nivelado em Z=0 e posicionado"
-                    >
-                      <Package className="w-3.5 h-3.5" />
-                      {buildingMode === "zip" ? "Gerando .ZIP..." : "STLs Individuais (.ZIP)"}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={downloadStl}
-                      disabled={building || activePlate.placed.length === 0}
-                      className="gap-1.5 rounded-full border-slate-700 text-slate-300 hover:bg-slate-800 text-xs h-8 disabled:opacity-40"
-                      title="Baixa todos os modelos fundidos em 1 único arquivo .STL (modo clássico)"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      {buildingMode === "stl" ? "Gerando..." : "STL Unificado"}
-                    </Button>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setWorksheetOpen(true)}
-                      disabled={activePlate.placed.length === 0}
-                      className="rounded-full border-emerald-500/40 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20 font-bold text-xs h-8 gap-1.5 flex-1 disabled:opacity-40"
-                      title="Imprimir comanda da mesa na Bematech MP-4200 TH (80 mm) com pacientes, trabalhos e desenho da mesa"
-                    >
-                      <Receipt className="w-3.5 h-3.5" />
-                      Imprimir Comanda (Bematech)
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={copyMap}
-                      className="rounded-full border-slate-700 text-slate-200 text-xs h-8 gap-1.5"
-                    >
-                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      {copied ? "Copiado!" : "Copiar mapa"}
-                    </Button>
-                  </div>
-                  <p className="text-[10px] text-slate-400 leading-relaxed">
-                    <strong className="text-cyan-300">.3MF Separados</strong> abre todos na posição exata como peças soltas (move/deleta 1 por 1). Se sua versão do Halot Box agrupar o .3MF, use{" "}
-                    <strong className="text-slate-200">STLs Individuais (.ZIP)</strong> — cada paciente sai em um arquivo .stl próprio com o nome no arquivo, já girado e em Z=0.
-                  </p>
-                </div>
-              </div>
+                        {isLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeModel(p.id);
+                        }}
+                        className="p-0.5 rounded text-slate-500 hover:text-rose-400 transition"
+                        title="Remover da mesa"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
             </>
           )}
         </div>

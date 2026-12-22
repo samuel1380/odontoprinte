@@ -2192,35 +2192,8 @@ export function PlateWebGLView({
           </button>
         ))}
 
-      {/* Dica dinâmica superior esquerda */}
-      <div className="absolute top-3 left-3 bg-slate-950/85 backdrop-blur-md border border-slate-800/90 px-2.5 py-1 rounded-lg text-[10px] text-slate-300 pointer-events-none flex items-center gap-1.5 max-w-[52%] truncate">
-        {interactionMode === "edit" ? (
-          <>
-            <Move className="w-3 h-3 text-cyan-400 shrink-0" />
-            <span className="truncate">
-              Arraste o modelo = mover · Anel/↻ = girar 360° · Botão direito ou fundo = girar câmera
-            </span>
-          </>
-        ) : (
-          <>
-            <Compass className="w-3 h-3 text-cyan-400 shrink-0" />
-            <span className="truncate">
-              Modo Câmera: arraste = girar 360° · Shift = mover vista · Clique = selecionar
-            </span>
-          </>
-        )}
-      </div>
-
-      {/* Selo de resolução real GPU no canto inferior esquerdo */}
-      {totalTriangles > 0 && (
-        <div className="absolute bottom-3 left-3 bg-slate-950/75 backdrop-blur-md border border-slate-800/80 px-2 py-0.5 rounded-md text-[10px] font-mono text-slate-400 pointer-events-none hidden lg:block">
-          WebGL 3D · 100% malha real ({fmtTriangleCount(totalTriangles)} triângulos)
-        </div>
-      )}
-
-      {/* Barra de controles 3D superior direita */}
+      {/* Barra compacta de controles 3D */}
       <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10 flex-wrap justify-end">
-        {/* Alternador Editar 3D vs Só Câmera */}
         <div className="flex items-center gap-0.5 bg-slate-950/90 backdrop-blur-md border border-slate-800 p-0.5 rounded-lg shadow-lg text-[10px]">
           <button
             type="button"
@@ -2230,10 +2203,10 @@ export function PlateWebGLView({
                 ? "bg-cyan-500/25 text-cyan-200 border border-cyan-500/40"
                 : "text-slate-400 hover:text-white"
             }`}
-            title="Arraste qualquer modelo para mover na chapa e use o anel ↻ para girar 360°"
+            title="Mover e girar modelos"
           >
             <Move className="w-3 h-3" />
-            Mover / Girar
+            Mover
           </button>
           <button
             type="button"
@@ -2243,10 +2216,10 @@ export function PlateWebGLView({
                 ? "bg-cyan-500/25 text-cyan-200 border border-cyan-500/40"
                 : "text-slate-400 hover:text-white"
             }`}
-            title="Trava os modelos para apenas girar a câmera 3D livremente"
+            title="Girar câmera 3D"
           >
             <Compass className="w-3 h-3" />
-            Só Câmera
+            Câmera
           </button>
         </div>
 
@@ -2255,7 +2228,7 @@ export function PlateWebGLView({
             { id: "iso" as const, label: "3D" },
             { id: "top" as const, label: "Topo" },
             { id: "front" as const, label: "Frente" },
-            { id: "side" as const, label: "Lateral" },
+            { id: "side" as const, label: "Lat." },
           ].map((pr) => (
             <button
               key={pr.id}
@@ -2271,32 +2244,30 @@ export function PlateWebGLView({
         <button
           type="button"
           onClick={() => setColorMode((m) => (m === "halot" ? "patient" : "halot"))}
-          className="flex items-center gap-1 bg-slate-950/85 backdrop-blur-md border border-slate-800 px-2.5 py-1.5 rounded-lg shadow-lg text-[10px] font-semibold text-slate-200 hover:bg-slate-800 transition"
-          title="Alternar entre cor única estilo Halot Box e cores distintas por paciente"
+          className="flex items-center gap-1 bg-slate-950/85 backdrop-blur-md border border-slate-800 p-1.5 rounded-lg shadow-lg text-slate-200 hover:bg-slate-800 transition"
+          title={colorMode === "halot" ? "Cores por paciente" : "Cor única azul"}
         >
           <Palette className="w-3.5 h-3.5 text-cyan-400" />
-          {colorMode === "halot" ? "Azul Halot" : "Por Paciente"}
         </button>
 
         <button
           type="button"
           onClick={() => setShowLabels((v) => !v)}
-          className={`flex items-center gap-1 backdrop-blur-md border px-2.5 py-1.5 rounded-lg shadow-lg text-[10px] font-semibold transition ${
+          className={`flex items-center gap-1 backdrop-blur-md border p-1.5 rounded-lg shadow-lg transition ${
             showLabels
               ? "bg-cyan-500/20 border-cyan-500/40 text-cyan-200"
               : "bg-slate-950/85 border-slate-800 text-slate-400 hover:text-white"
           }`}
-          title="Mostrar ou ocultar nomes dos pacientes sobre os modelos 3D"
+          title={showLabels ? "Ocultar nomes" : "Mostrar nomes"}
         >
           <Tag className="w-3.5 h-3.5" />
-          Nomes
         </button>
 
         <div className="flex items-center gap-0.5 bg-slate-950/85 backdrop-blur-md border border-slate-800 p-1 rounded-lg shadow-lg">
           <button
             type="button"
             onClick={() => adjustZoom(0.82)}
-            title="Aproximar (Zoom In)"
+            title="Aproximar"
             className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
           >
             <ZoomIn className="w-3.5 h-3.5" />
@@ -2304,7 +2275,7 @@ export function PlateWebGLView({
           <button
             type="button"
             onClick={() => adjustZoom(1.22)}
-            title="Afastar (Zoom Out)"
+            title="Afastar"
             className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
           >
             <ZoomOut className="w-3.5 h-3.5" />
@@ -2312,7 +2283,7 @@ export function PlateWebGLView({
           <button
             type="button"
             onClick={() => applyPreset("iso")}
-            title="Centralizar câmera"
+            title="Centralizar"
             className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded transition"
           >
             <Eye className="w-3.5 h-3.5" />

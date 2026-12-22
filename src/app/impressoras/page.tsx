@@ -133,25 +133,20 @@ export default function ImpressorasPage() {
   return (
     <AppShell>
       <div className="space-y-6">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              Impressoras 3D
-            </h1>
-            <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-              Parque tecnológico e controle de manutenção preventiva.
-            </p>
-          </div>
+        {/* Header limpo */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+          <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+            Impressoras
+          </h1>
 
           <Button
             onClick={() => setModalOpen(true)}
             variant="default"
             size="sm"
-            className="gap-1.5 font-semibold w-full sm:w-auto justify-center rounded-full bg-white hover:bg-slate-200 text-slate-950"
+            className="gap-1.5 font-bold rounded-full bg-white hover:bg-slate-200 text-slate-950"
           >
             <Plus className="w-4 h-4" />
-            Nova Impressora
+            Nova
           </Button>
         </div>
 
@@ -196,34 +191,20 @@ export default function ImpressorasPage() {
                   </CardHeader>
 
                   <CardContent className="p-4 sm:p-5 pt-0 space-y-3 text-xs">
-                    <div className="divide-y divide-slate-800 rounded-2xl bg-slate-900 p-3.5 border border-slate-800 space-y-1.5">
-                      <div className="flex justify-between items-center">
-                        <span className="text-slate-400">Série:</span>
-                        <span className="font-mono font-medium text-white">{p.serial_number}</span>
-                      </div>
-                      <div className="flex justify-between items-center pt-1.5">
-                        <span className="text-slate-400">Última Manutenção:</span>
-                        <span className="font-medium text-white">
-                          {p.latest_maintenance ? formatDate(p.latest_maintenance.performed_at) : "Pendente"}
-                        </span>
-                      </div>
-                      <div className="flex justify-between items-center pt-1.5">
-                        <span className="text-slate-400">Ciclo:</span>
-                        <span
-                          className={`font-semibold ${
-                            (p.days_since_maintenance || 0) > 7
-                              ? "text-rose-400"
-                              : "text-emerald-400"
-                          }`}
-                        >
-                          {p.days_since_maintenance !== null
-                            ? `${p.days_since_maintenance} dias atrás`
-                            : "Pendente"}
-                        </span>
-                      </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span>Manutenção:</span>
+                      <span
+                        className={`font-semibold ${
+                          (p.days_since_maintenance || 0) > 7 ? "text-rose-400" : "text-emerald-400"
+                        }`}
+                      >
+                        {p.latest_maintenance
+                          ? `${formatDate(p.latest_maintenance.performed_at)} (${p.days_since_maintenance ?? 0}d)`
+                          : "Pendente"}
+                      </span>
                     </div>
 
-                    {/* Monitor de Vida Útil do FEP e Tela LCD */}
+                    {/* FEP & LCD */}
                     {(() => {
                       const fepCurrent = p.fep_layers_current ?? 12400;
                       const fepLimit = p.fep_layers_limit || 35000;
@@ -235,14 +216,17 @@ export default function ImpressorasPage() {
                       const lcdAlert = lcdPercent >= 85;
 
                       return (
-                        <div className="pt-2.5 border-t border-slate-800/80 space-y-2 text-xs">
-                          {/* FEP Film */}
+                        <div className="pt-2 border-t border-slate-800/80 space-y-2 text-xs">
                           <div>
                             <div className="flex items-center justify-between text-[11px] mb-1">
-                              <span className="text-slate-400">Filme FEP:</span>
-                              <span className={`font-semibold ${fepAlert ? "text-amber-400" : "text-cyan-400"}`}>
-                                {fepCurrent.toLocaleString()} / {fepLimit.toLocaleString()} cam. ({fepPercent}%)
-                              </span>
+                              <span className="text-slate-400">FEP · <strong className={fepAlert ? "text-amber-400" : "text-cyan-400"}>{fepPercent}%</strong></span>
+                              <button
+                                type="button"
+                                onClick={() => handleResetConsumable(p.id, "FEP")}
+                                className="text-[10px] text-slate-400 hover:text-cyan-300"
+                              >
+                                Zerar
+                              </button>
                             </div>
                             <div className="w-full bg-slate-900 rounded-full h-1.5 overflow-hidden">
                               <div
@@ -254,13 +238,16 @@ export default function ImpressorasPage() {
                             </div>
                           </div>
 
-                          {/* LCD Screen */}
                           <div>
                             <div className="flex items-center justify-between text-[11px] mb-1">
-                              <span className="text-slate-400">Tela LCD:</span>
-                              <span className={`font-semibold ${lcdAlert ? "text-amber-400" : "text-purple-400"}`}>
-                                {lcdCurrent}h / {lcdLimit}h ({lcdPercent}%)
-                              </span>
+                              <span className="text-slate-400">LCD · <strong className={lcdAlert ? "text-amber-400" : "text-purple-400"}>{lcdPercent}%</strong></span>
+                              <button
+                                type="button"
+                                onClick={() => handleResetConsumable(p.id, "LCD")}
+                                className="text-[10px] text-slate-400 hover:text-purple-300"
+                              >
+                                Zerar
+                              </button>
                             </div>
                             <div className="w-full bg-slate-900 rounded-full h-1.5 overflow-hidden">
                               <div
@@ -271,40 +258,18 @@ export default function ImpressorasPage() {
                               />
                             </div>
                           </div>
-
-                          {/* Ações de Troca Preventiva */}
-                          <div className="flex items-center justify-between pt-1 text-[10px] text-slate-500">
-                            <span>Troca preventiva:</span>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => handleResetConsumable(p.id, "FEP")}
-                                className="text-cyan-400 hover:text-cyan-300 hover:underline"
-                              >
-                                Troquei FEP
-                              </button>
-                              <span>·</span>
-                              <button
-                                type="button"
-                                onClick={() => handleResetConsumable(p.id, "LCD")}
-                                className="text-purple-400 hover:text-purple-300 hover:underline"
-                              >
-                                Troquei LCD
-                              </button>
-                            </div>
-                          </div>
                         </div>
                       );
                     })()}
 
                     {!isAvailable && (
-                      <div className="p-2.5 rounded-2xl bg-amber-950/60 border border-amber-800/60 text-[11px] text-amber-300 flex items-start gap-2">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
-                        <div className="leading-tight">
+                      <div className="px-2.5 py-1.5 rounded-xl bg-amber-950/60 border border-amber-800/60 text-[11px] text-amber-300 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                        <span>
                           {p.calculated_status === "MANUTENCAO_VENCIDA"
-                            ? `Manutenção pendente há ${p.days_since_maintenance} dias.`
-                            : "Bloqueada no checklist."}
-                        </div>
+                            ? `Manutenção vencida (${p.days_since_maintenance}d)`
+                            : "Bloqueada"}
+                        </span>
                       </div>
                     )}
                   </CardContent>
