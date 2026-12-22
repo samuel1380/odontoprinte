@@ -15,7 +15,7 @@ import {
   parseStlTriangles,
   rasterizeTriangles,
   buildPositionedStl,
-  flipModel180,
+  rotateModelTriangles3D,
   alignTroquelBaseToBed,
   computePositionsDimensions,
   detectPlate,
@@ -133,9 +133,9 @@ export default function MontagemPage() {
   const activeJobRef = useRef<NestingRunHandle | null>(null);
   const skipNextAutoPackRef = useRef(false);
 
-  // Estado de edição interativa (peça selecionada, peças travadas, ajustes manuais)
+  // Estado de edição interativa (peças selecionadas, peças travadas, ajustes manuais)
   const [viewMode, setViewMode] = useState<"2d" | "3d">("2d");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [lockedById, setLockedById] = useState<Record<string, LockedPlacement>>({});
   const [showPlateSettings, setShowPlateSettings] = useState(false);
 
@@ -443,6 +443,7 @@ export default function MontagemPage() {
   }, [activePlate, effW, effD, gap, margin]);
 
   const lockedIdSet = useMemo(() => new Set(Object.keys(lockedById)), [lockedById]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   // Etiquetas curtas com o NOME REAL do paciente para exibir direto na mesa (ex.: "TELMA · 16-26")
   const displayLabelById = useMemo(() => {
@@ -475,100 +476,265 @@ export default function MontagemPage() {
     return map;
   }, [models]);
 
-  // Edição manual direta: mover peça arrastando ou pelas setas
-  const handleMovePiece = useCallback(
-    (id: string, nx: number, ny: number) => {
+  // Edição manual direta: mover 1 ou vários modelos arrastando ou pelas setas
+  const handleMovePieces = useCallback(
+    (moves: Array<{ id: string; x: number; y: number }>) => {
+      if (moves.length === 0) return;
+      const moveMap = new Map<string, { x: number; y: number }>();
+      for (const m of moves) {
+        moveMap.set(m.id, {
+          x: Math.round(m.x * 10) / 10,
+          y: Math.round(m.y * 10) / 10,
+        });
+      }
       setMultiResult((prev) => {
         if (!prev) return prev;
         const idx = Math.min(activePlateIdx, prev.plates.length - 1);
         const plate = prev.plates[idx];
         if (!plate) return prev;
-        const nextPlaced = plate.placed.map((p) =>
-          p.id === id ? { ...p, x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 } : p
-        );
+        const nextPlaced = plate.placed.map((p) => {
+          const mv = moveMap.get(p.id);
+          return mv ? { ...p, x: mv.x, y: mv.y } : p;
+        });
         const nextPlates = [...prev.plates];
         nextPlates[idx] = { ...plate, placed: nextPlaced };
         return { ...prev, plates: nextPlates };
       });
-      // Se já estiver travada, atualiza a posição travada também
-      setLockedById((prev) =>
-        prev[id] ? { ...prev, [id]: { ...prev[id], x: Math.round(nx * 10) / 10, y: Math.round(ny * 10) / 10 } } : prev
-      );
+      setLockedById((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        moveMap.forEach((mv, id) => {
+          if (next[id]) {
+            next[id] = { ...next[id], x: mv.x, y: mv.y };
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
     },
     [activePlateIdx]
   );
 
-  // Edição manual direta: definir ângulo exato mantendo o centro estável (alça 360° e botões!)
-  const handleSetPieceAngle = useCallback(
-    (id: string, exactAngleDeg: number) => {
-      setMultiResult((prev) => {
-        if (!prev) return prev;
-        const idx = Math.min(activePlateIdx, prev.plates.length - 1);
-        const plate = prev.plates[idx];
-        if (!plate) return prev;
-        const target = plate.placed.find((p) => p.id === id);
-        if (!target) return prev;
+  // Edição manual direta: girar 1 ou vários modelos no plano da mesa (eixo Z)
+  const handleRotatePiecesZ = useCallback(
+    (updates: Array<{ id: string; centerX: number; centerY: number; angle: number }>) => {
+      if (updates.length === 0 || !activePlate) return;
+      const computed = new Map<
+        string,
+        {
+          x: number;
+          y: number;
+          angle: number;
+          placedW: number;
+          placedD: number;
+          pix: PlacedItem["pix"];
+        }
+      >();
 
-        const nextAngle = ((Math.round(exactAngleDeg) % 360) + 360) % 360;
-        const baseGrid = gridsById.current.get(id) || null;
+      for (const u of updates) {
+        const target = activePlate.placed.find((p) => p.id === u.id);
+        if (!target) continue;
+        const nextAngle = ((Math.round(u.angle) % 360) + 360) % 360;
+        const baseGrid = gridsById.current.get(u.id) || null;
         const rotData = buildRotatedPlacedPixels(baseGrid, target.w, target.d, nextAngle, 0.5);
+        const nx = Math.round((u.centerX - rotData.placedW / 2) * 10) / 10;
+        const ny = Math.round((u.centerY - rotData.placedD / 2) * 10) / 10;
+        computed.set(u.id, {
+          x: nx,
+          y: ny,
+          angle: nextAngle,
+          placedW: rotData.placedW,
+          placedD: rotData.placedD,
+          pix: rotData.pix,
+        });
+      }
 
-        const oldCx = target.x + target.placedW / 2;
-        const oldCy = target.y + target.placedD / 2;
-        const nx = Math.round((oldCx - rotData.placedW / 2) * 10) / 10;
-        const ny = Math.round((oldCy - rotData.placedD / 2) * 10) / 10;
+      if (computed.size === 0) return;
 
-        const nextPlaced: PlacedItem[] = plate.placed.map((p) =>
-          p.id === id
-            ? {
-                ...p,
-                x: nx,
-                y: ny,
-                angle: nextAngle,
-                rotated: nextAngle !== 0,
-                placedW: rotData.placedW,
-                placedD: rotData.placedD,
-                pix: rotData.pix,
-              }
-            : p
-        );
+      setMultiResult((prev) => {
+        if (!prev) return prev;
+        const idx = Math.min(activePlateIdx, prev.plates.length - 1);
+        const plate = prev.plates[idx];
+        if (!plate) return prev;
+
+        const nextPlaced: PlacedItem[] = plate.placed.map((p) => {
+          const c = computed.get(p.id);
+          if (!c) return p;
+          return {
+            ...p,
+            x: c.x,
+            y: c.y,
+            angle: c.angle,
+            rotated: c.angle !== 0,
+            placedW: c.placedW,
+            placedD: c.placedD,
+            pix: c.pix,
+          };
+        });
 
         const nextPlates = [...prev.plates];
         nextPlates[idx] = { ...plate, placed: nextPlaced };
-
-        setLockedById((lk) =>
-          lk[id] ? { ...lk, [id]: { x: nx, y: ny, angle: nextAngle } } : lk
-        );
         return { ...prev, plates: nextPlates };
       });
+
+      setLockedById((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        computed.forEach((c, id) => {
+          if (next[id]) {
+            next[id] = { x: c.x, y: c.y, angle: c.angle };
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
     },
-    [activePlateIdx]
+    [activePlate, activePlateIdx]
   );
 
-  // Edição manual direta: girar peça por incremento relativo
+  // Edição manual direta: girar 1 peça por incremento relativo em Z
   const handleRotatePiece = useCallback(
     (id: string, deltaDeg: number) => {
       const target = activePlate?.placed.find((p) => p.id === id);
       if (!target) return;
-      handleSetPieceAngle(id, target.angle + deltaDeg);
+      handleRotatePiecesZ([
+        {
+          id,
+          centerX: target.x + target.placedW / 2,
+          centerY: target.y + target.placedD / 2,
+          angle: target.angle + deltaDeg,
+        },
+      ]);
     },
-    [activePlate, handleSetPieceAngle]
+    [activePlate, handleRotatePiecesZ]
   );
 
-  // Trava / destrava posição de uma peça na mesa
-  const handleToggleLock = useCallback(
-    (id: string) => {
+  // Rotação 3D vertical real (círculos vermelho X e verde Y, ou 90°↕ / 180°↕):
+  // gira a malha STL real, assenta no Z=0 e mantém cada modelo no lugar sem embaralhar a chapa!
+  const handleTiltPieces3D = useCallback(
+    (ids: string[], axis: "x" | "y", angleDeg: number) => {
+      const normDeg = ((Math.round(angleDeg) % 360) + 360) % 360;
+      if (ids.length === 0 || normDeg === 0) return;
+
+      const baked = new Map<
+        string,
+        {
+          newSize: ModelSize;
+          rotData: ReturnType<typeof buildRotatedPlacedPixels>;
+          nx: number;
+          ny: number;
+        }
+      >();
+
+      for (const id of ids) {
+        const origTris = trianglesById.current.get(id);
+        if (!origTris) continue;
+        const target = activePlate?.placed.find((p) => p.id === id);
+        const preZ = target?.angle ?? 0;
+        const rotated = rotateModelTriangles3D(origTris, axis, normDeg, preZ);
+        trianglesById.current.set(id, rotated);
+        const newSize = computePositionsDimensions(rotated);
+
+        let newGrid: ModelGrid | null = null;
+        try {
+          newGrid = rasterizeTriangles(rotated, 0.5);
+          gridsById.current.set(id, newGrid);
+        } catch {
+          gridsById.current.delete(id);
+        }
+        const rotData = buildRotatedPlacedPixels(newGrid, newSize.x, newSize.y, 0, 0.5);
+        const oldCx = target ? target.x + target.placedW / 2 : newSize.x / 2;
+        const oldCy = target ? target.y + target.placedD / 2 : newSize.y / 2;
+        const nx = Math.round((oldCx - rotData.placedW / 2) * 10) / 10;
+        const ny = Math.round((oldCy - rotData.placedD / 2) * 10) / 10;
+        baked.set(id, { newSize, rotData, nx, ny });
+      }
+
+      if (baked.size === 0) return;
+
+      skipNextAutoPackRef.current = true;
+      setModels((prev) =>
+        prev.map((m) => {
+          const entry = baked.get(m.id);
+          return entry ? { ...m, size: entry.newSize } : m;
+        })
+      );
+
+      setMultiResult((prev) => {
+        if (!prev) return prev;
+        const idx = Math.min(activePlateIdx, prev.plates.length - 1);
+        const plate = prev.plates[idx];
+        if (!plate) return prev;
+
+        const nextPlaced: PlacedItem[] = plate.placed.map((p) => {
+          const entry = baked.get(p.id);
+          if (!entry) return p;
+          return {
+            ...p,
+            x: entry.nx,
+            y: entry.ny,
+            w: entry.newSize.x,
+            d: entry.newSize.y,
+            placedW: entry.rotData.placedW,
+            placedD: entry.rotData.placedD,
+            angle: 0,
+            rotated: false,
+            pix: entry.rotData.pix,
+          };
+        });
+
+        const nextPlates = [...prev.plates];
+        nextPlates[idx] = { ...plate, placed: nextPlaced };
+        return { ...prev, plates: nextPlates };
+      });
+
       setLockedById((prev) => {
-        if (prev[id]) {
-          const next = { ...prev };
-          delete next[id];
-          toast.info("Peça destravada — voltará a se reorganizar automaticamente.");
+        let changed = false;
+        const next = { ...prev };
+        baked.forEach((entry, id) => {
+          if (next[id]) {
+            next[id] = { x: entry.nx, y: entry.ny, angle: 0 };
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+    },
+    [activePlate, activePlateIdx]
+  );
+
+  // Trava / destrava posição de 1 ou vários modelos na mesa
+  const handleToggleLockIds = useCallback(
+    (ids: string[]) => {
+      if (ids.length === 0) return;
+      setLockedById((prev) => {
+        const allLocked = ids.every((id) => Boolean(prev[id]));
+        const next = { ...prev };
+        if (allLocked) {
+          for (const id of ids) delete next[id];
+          toast.info(
+            ids.length === 1
+              ? "Peça destravada."
+              : `${ids.length} peças destravadas.`
+          );
           return next;
         }
-        const piece = activePlate?.placed.find((p) => p.id === id);
-        if (!piece) return prev;
-        toast.success("Posição travada! Outras peças se encaixarão ao redor dela.");
-        return { ...prev, [id]: { x: piece.x, y: piece.y, angle: piece.angle } };
+        let lockedCount = 0;
+        for (const id of ids) {
+          const piece = activePlate?.placed.find((p) => p.id === id);
+          if (piece) {
+            next[id] = { x: piece.x, y: piece.y, angle: piece.angle };
+            lockedCount++;
+          }
+        }
+        if (lockedCount > 0) {
+          toast.success(
+            lockedCount === 1
+              ? "Posição travada."
+              : `${lockedCount} posições travadas.`
+          );
+        }
+        return next;
       });
     },
     [activePlate]
@@ -903,41 +1069,57 @@ export default function MontagemPage() {
     }
   };
 
-  const removeModel = useCallback(
-    (id: string) => {
-      const removedModel = models.find((m) => m.id === id);
-      const removedTris = trianglesById.current.get(id);
-      const removedGrid = gridsById.current.get(id);
-      const removedLock = lockedById[id];
+  const removeModels = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      if (idSet.size === 0) return;
+
+      const removedModels = models.filter((m) => idSet.has(m.id));
+      const removedTris = new Map<string, Float32Array>();
+      const removedGrids = new Map<string, ModelGrid>();
+      const removedLocks: Record<string, LockedPlacement> = {};
+      idSet.forEach((id) => {
+        const t = trianglesById.current.get(id);
+        if (t) removedTris.set(id, t);
+        const g = gridsById.current.get(id);
+        if (g) removedGrids.set(id, g);
+        if (lockedById[id]) removedLocks[id] = lockedById[id];
+      });
       const prevMulti = multiResult;
       const prevIdx = activePlateIdx;
-      const niceLabel = displayLabelById.get(id) || removedModel?.patient || "Modelo";
 
       // Remove imediatamente da mesa e da lista sem embaralhar os outros modelos já ajustados!
       skipNextAutoPackRef.current = true;
-      trianglesById.current.delete(id);
-      gridsById.current.delete(id);
-      if (selectedId === id) setSelectedId(null);
+      idSet.forEach((id) => {
+        trianglesById.current.delete(id);
+        gridsById.current.delete(id);
+      });
+      setSelectedIds((prev) => prev.filter((id) => !idSet.has(id)));
 
       setLockedById((prev) => {
-        if (!prev[id]) return prev;
+        let changed = false;
         const next = { ...prev };
-        delete next[id];
-        return next;
+        idSet.forEach((id) => {
+          if (next[id]) {
+            delete next[id];
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
       });
 
-      setModels((prev) => prev.filter((m) => m.id !== id));
+      setModels((prev) => prev.filter((m) => !idSet.has(m.id)));
 
       setMultiResult((prev) => {
         if (!prev) return prev;
         const nextPlates = prev.plates
           .map((pl) => ({
             ...pl,
-            placed: pl.placed.filter((p) => p.id !== id),
-            unplaced: pl.unplaced.filter((u) => u.id !== id),
+            placed: pl.placed.filter((p) => !idSet.has(p.id)),
+            unplaced: pl.unplaced.filter((u) => !idSet.has(u.id)),
           }))
           .filter((pl) => pl.placed.length > 0);
-        const nextUnplaceable = prev.unplaceable.filter((u) => u.id !== id);
+        const nextUnplaceable = prev.unplaceable.filter((u) => !idSet.has(u.id));
         if (nextPlates.length === 0 && nextUnplaceable.length === 0) return null;
         return {
           ...prev,
@@ -948,42 +1130,54 @@ export default function MontagemPage() {
 
       setActivePlateIdx((prev) => {
         const remainingPlates = (prevMulti?.plates || [])
-          .map((pl) => pl.placed.filter((p) => p.id !== id))
+          .map((pl) => pl.placed.filter((p) => !idSet.has(p.id)))
           .filter((arr) => arr.length > 0).length;
         return remainingPlates > 0 ? Math.min(prev, remainingPlates - 1) : 0;
       });
 
-      if (removedModel) {
-        toast.info(`"${niceLabel}" removido da mesa.`, {
+      if (removedModels.length > 0) {
+        const label =
+          removedModels.length === 1
+            ? `"${displayLabelById.get(removedModels[0].id) || removedModels[0].patient}" removido da mesa.`
+            : `${removedModels.length} modelos removidos da mesa.`;
+        toast.info(label, {
           duration: 7000,
           action: {
             label: "Desfazer",
             onClick: () => {
               skipNextAutoPackRef.current = true;
-              if (removedTris) trianglesById.current.set(id, removedTris);
-              if (removedGrid) gridsById.current.set(id, removedGrid);
-              if (removedLock) {
-                setLockedById((prev) => ({ ...prev, [id]: removedLock }));
+              removedTris.forEach((t, id) => trianglesById.current.set(id, t));
+              removedGrids.forEach((g, id) => gridsById.current.set(id, g));
+              if (Object.keys(removedLocks).length > 0) {
+                setLockedById((prev) => ({ ...prev, ...removedLocks }));
               }
-              setModels((prev) => (prev.some((m) => m.id === id) ? prev : [...prev, removedModel]));
+              setModels((prev) => {
+                const existing = new Set(prev.map((m) => m.id));
+                return [...prev, ...removedModels.filter((rm) => !existing.has(rm.id))];
+              });
               if (prevMulti) {
                 setMultiResult(prevMulti);
                 setActivePlateIdx(prevIdx);
               }
-              setSelectedId(id);
+              setSelectedIds(removedModels.map((rm) => rm.id));
             },
           },
         });
       }
     },
-    [models, lockedById, multiResult, activePlateIdx, selectedId, displayLabelById]
+    [models, lockedById, multiResult, activePlateIdx, displayLabelById]
+  );
+
+  const removeModel = useCallback(
+    (id: string) => removeModels([id]),
+    [removeModels]
   );
 
   const clearAllModels = () => {
     activeJobRef.current?.cancel();
     trianglesById.current.clear();
     gridsById.current.clear();
-    setSelectedId(null);
+    setSelectedIds([]);
     setLockedById({});
     setModels([]);
     setMultiResult(null);
@@ -991,17 +1185,7 @@ export default function MontagemPage() {
   };
 
   const flipModel = (id: string) => {
-    const geo = trianglesById.current.get(id);
-    if (!geo) return;
-    const flipped = flipModel180(geo);
-    trianglesById.current.set(id, flipped);
-    const newSize = computePositionsDimensions(flipped);
-    try {
-      gridsById.current.set(id, rasterizeTriangles(flipped, 0.5));
-    } catch {
-      //
-    }
-    setModels((prev) => prev.map((m) => (m.id === id ? { ...m, size: newSize } : m)));
+    handleTiltPieces3D([id], "x", 180);
     toast.success("Modelo invertido 180° (base no Z=0)!");
   };
 
@@ -1352,15 +1536,21 @@ export default function MontagemPage() {
                 {models.map((m) => {
                   const s = sized(m);
                   const plateIdx = plateIndexByModelId.get(m.id);
-                  const isSelected = selectedId === m.id;
+                  const isSelected = selectedIdSet.has(m.id);
                   const isLocked = lockedIdSet.has(m.id);
                   return (
                     <div
                       key={m.id}
-                      onClick={() => {
+                      onClick={(e) => {
                         if (plateIdx !== undefined) {
                           setActivePlateIdx(plateIdx);
-                          setSelectedId(m.id);
+                          if (e.shiftKey) {
+                            setSelectedIds((prev) =>
+                              prev.includes(m.id) ? prev.filter((x) => x !== m.id) : [...prev, m.id]
+                            );
+                          } else {
+                            setSelectedIds([m.id]);
+                          }
                         }
                       }}
                       title={m.name}
@@ -1529,7 +1719,7 @@ export default function MontagemPage() {
                       type="button"
                       onClick={() => {
                         setActivePlateIdx(idx);
-                        setSelectedId(null);
+                        setSelectedIds([]);
                       }}
                       className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
                         idx === activePlateIdx
@@ -1674,21 +1864,22 @@ export default function MontagemPage() {
                 displayLabelById={displayLabelById}
                 fullLabelById={fullLabelById}
                 lockedIds={lockedIdSet}
-                selectedId={selectedId}
+                selectedIds={selectedIdSet}
                 collisions={collisions}
                 maxModelZ={maxZ}
-                onSelect={setSelectedId}
-                onMovePiece={handleMovePiece}
+                onSelectIds={setSelectedIds}
+                onMovePieces={handleMovePieces}
                 onRotatePiece={handleRotatePiece}
-                onSetPieceAngle={handleSetPieceAngle}
-                onToggleLock={handleToggleLock}
-                onRemovePiece={removeModel}
+                onRotatePiecesZ={handleRotatePiecesZ}
+                onTiltPieces3D={handleTiltPieces3D}
+                onToggleLockIds={handleToggleLockIds}
+                onRemovePieces={removeModels}
               />
 
               {/* Lista limpa dos modelos na mesa */}
               <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 text-[11px] text-slate-300">
                 {activePlate.placed.map((p, i) => {
-                  const isSelected = p.id === selectedId;
+                  const isSelected = selectedIdSet.has(p.id);
                   const isLocked = lockedIdSet.has(p.id);
                   const hasErr =
                     collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
@@ -1697,7 +1888,15 @@ export default function MontagemPage() {
                   return (
                     <li
                       key={p.id}
-                      onClick={() => setSelectedId(p.id)}
+                      onClick={(e) => {
+                        if (e.shiftKey) {
+                          setSelectedIds((prev) =>
+                            prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id]
+                          );
+                        } else {
+                          setSelectedIds([p.id]);
+                        }
+                      }}
                       className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl cursor-pointer transition border ${
                         isSelected
                           ? "bg-cyan-500/15 border-cyan-500/40"
@@ -1717,7 +1916,7 @@ export default function MontagemPage() {
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleToggleLock(p.id);
+                          handleToggleLockIds([p.id]);
                         }}
                         className={`p-0.5 rounded transition ${
                           isLocked ? "text-amber-400" : "text-slate-500 hover:text-slate-200"

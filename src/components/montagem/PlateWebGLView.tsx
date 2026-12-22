@@ -8,14 +8,12 @@ import {
   type CollisionReport,
 } from "@/lib/plate-nesting-engine";
 import {
-  Compass,
   ZoomIn,
   ZoomOut,
   Eye,
   Tag,
   Palette,
-  Move,
-  RotateCw,
+  CheckSquare,
 } from "lucide-react";
 
 const HALOT_RESIN_RGB: [number, number, number] = [0.08, 0.50, 0.76]; // Azul resina clássico do Halot Box
@@ -209,6 +207,46 @@ function mat4RotateAboutPointZ(cx: number, cy: number, deltaDeg: number): Float3
   return mat4Placement(deltaDeg, cx - c * cx - s * cy, cy + s * cx - c * cy, 0);
 }
 
+/**
+ * Matriz de rotação 3D em torno do ponto `(cx, cy, cz)` no eixo X, Y ou Z do mundo.
+ * X e Y seguem exatamente a mesma convenção de `rotateModelTriangles3D` (mão direita);
+ * Z segue a convenção horária de `mat4Placement` / `rotPt`.
+ */
+function mat4RotateAboutPointAxis(
+  cx: number,
+  cy: number,
+  cz: number,
+  axis: "x" | "y" | "z",
+  angleDeg: number
+): Float32Array {
+  if (axis === "z") return mat4RotateAboutPointZ(cx, cy, angleDeg);
+  const rad = (angleDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const m = new Float32Array(16);
+  m[15] = 1;
+  if (axis === "x") {
+    m[0] = 1;
+    m[5] = c;
+    m[6] = s;
+    m[9] = -s;
+    m[10] = c;
+    m[12] = 0;
+    m[13] = cy - (c * cy - s * cz);
+    m[14] = cz - (s * cy + c * cz);
+  } else {
+    m[0] = c;
+    m[2] = -s;
+    m[5] = 1;
+    m[8] = s;
+    m[10] = c;
+    m[12] = cx - (c * cx + s * cz);
+    m[13] = 0;
+    m[14] = cz - (-s * cx + c * cz);
+  }
+  return m;
+}
+
 const IDENTITY_MAT4 = new Float32Array([
   1, 0, 0, 0,
   0, 1, 0, 0,
@@ -223,34 +261,41 @@ function projectPoint3D(
   z: number,
   w: number,
   h: number
-): { sx: number; sy: number; visible: boolean } {
+): { sx: number; sy: number; ndcZ: number; visible: boolean } {
   const cx = vp[0] * x + vp[4] * y + vp[8] * z + vp[12];
   const cy = vp[1] * x + vp[5] * y + vp[9] * z + vp[13];
   const cz = vp[2] * x + vp[6] * y + vp[10] * z + vp[14];
   const cw = vp[3] * x + vp[7] * y + vp[11] * z + vp[15];
-  if (cw <= 0.001) return { sx: 0, sy: 0, visible: false };
+  if (cw <= 0.001) return { sx: 0, sy: 0, ndcZ: 2, visible: false };
   const ndcX = cx / cw;
   const ndcY = cy / cw;
   const ndcZ = cz / cw;
   return {
     sx: (ndcX * 0.5 + 0.5) * w,
     sy: (0.5 - ndcY * 0.5) * h,
-    visible: ndcZ >= -1 && ndcZ <= 1 && ndcX >= -1.15 && ndcX <= 1.15 && ndcY >= -1.15 && ndcY <= 1.15,
+    ndcZ,
+    visible: ndcZ >= -1 && ndcZ <= 1 && ndcX >= -1.2 && ndcX <= 1.2 && ndcY >= -1.2 && ndcY <= 1.2,
   };
 }
 
-/** Interseção exata de raio de tela `(clientX, clientY)` com o plano horizontal `Z = zPlane`. */
-function unprojectRayToPlaneZ(
+interface Ray3D {
+  ox: number;
+  oy: number;
+  oz: number;
+  dx: number;
+  dy: number;
+  dz: number;
+}
+
+function unprojectRay(
   invVp: Float32Array,
   mx: number,
   my: number,
   cssW: number,
-  cssH: number,
-  zPlane: number
-): { x: number; y: number } | null {
+  cssH: number
+): Ray3D | null {
   const ndcX = (mx / cssW) * 2 - 1;
   const ndcY = 1 - (my / cssH) * 2;
-
   const transformClip = (zClip: number) => {
     const x = invVp[0] * ndcX + invVp[4] * ndcY + invVp[8] * zClip + invVp[12];
     const y = invVp[1] * ndcX + invVp[5] * ndcY + invVp[9] * zClip + invVp[13];
@@ -259,20 +304,83 @@ function unprojectRayToPlaneZ(
     if (Math.abs(w) < 1e-8) return null;
     return { x: x / w, y: y / w, z: z / w };
   };
-
   const nearPt = transformClip(-1);
   const farPt = transformClip(1);
   if (!nearPt || !farPt) return null;
-
+  const dx = farPt.x - nearPt.x;
+  const dy = farPt.y - nearPt.y;
   const dz = farPt.z - nearPt.z;
-  if (Math.abs(dz) < 1e-5) return null;
-  const t = (zPlane - nearPt.z) / dz;
-  if (t <= 0) return null;
-
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-6) return null;
   return {
-    x: nearPt.x + t * (farPt.x - nearPt.x),
-    y: nearPt.y + t * (farPt.y - nearPt.y),
+    ox: nearPt.x,
+    oy: nearPt.y,
+    oz: nearPt.z,
+    dx: dx / len,
+    dy: dy / len,
+    dz: dz / len,
   };
+}
+
+function intersectRayPlane(
+  ray: Ray3D,
+  px: number,
+  py: number,
+  pz: number,
+  nx: number,
+  ny: number,
+  nz: number
+): { x: number; y: number; z: number } | null {
+  const denom = ray.dx * nx + ray.dy * ny + ray.dz * nz;
+  if (Math.abs(denom) < 1e-4) return null;
+  const t = ((px - ray.ox) * nx + (py - ray.oy) * ny + (pz - ray.oz) * nz) / denom;
+  if (t <= 0) return null;
+  return {
+    x: ray.ox + ray.dx * t,
+    y: ray.oy + ray.dy * t,
+    z: ray.oz + ray.dz * t,
+  };
+}
+
+/** Interseção exata de raio de tela `(mx, my)` com o plano horizontal `Z = zPlane`. */
+function unprojectRayToPlaneZ(
+  invVp: Float32Array,
+  mx: number,
+  my: number,
+  cssW: number,
+  cssH: number,
+  zPlane: number
+): { x: number; y: number } | null {
+  const ray = unprojectRay(invVp, mx, my, cssW, cssH);
+  if (!ray) return null;
+  const hit = intersectRayPlane(ray, 0, 0, zPlane, 0, 0, 1);
+  return hit ? { x: hit.x, y: hit.y } : null;
+}
+
+function distPointToSegment2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  return Math.hypot(px - (ax + t * abx), py - (ay + t * aby));
+}
+
+function snapAngleHalot(rawDeg: number, shiftKey: boolean): number {
+  if (shiftKey) return Math.round(rawDeg / 15) * 15;
+  const rounded = Math.round(rawDeg);
+  const mod90 = ((rounded % 90) + 90) % 90;
+  // Imã suave a ±3° em 0°, 90°, 180° e 270° para deixar de lado ou de cabeça para baixo certinho!
+  if (mod90 <= 3) return rounded - mod90;
+  if (mod90 >= 87) return rounded + (90 - mod90);
+  return rounded;
 }
 
 /* ============================================================================
@@ -496,17 +604,35 @@ function fmtTriangleCount(n: number): string {
   return String(n);
 }
 
-/** Constrói geometria 3D dinâmica do gizmo (anel de rotação + marcações de grau + setas XY + guias de alinhamento). */
+type GizmoAxis = "x" | "y" | "z";
+
+interface GizmoCenterInfo {
+  cx: number;
+  cy: number;
+  cz: number;
+  ringR: number;
+}
+
+/**
+ * Gizmo esférico 3D estilo Halot Box com os 3 círculos em linha:
+ * - AZUL/CIANO (Z horizontal): gira deitado na chapa
+ * - VERMELHO (X vertical): gira para frente/trás (de lado 90° ou de cabeça para baixo 180°)
+ * - VERDE (Y vertical): gira para esquerda/direita (de lado 90° ou de cabeça para baixo 180°)
+ */
 function buildSelectedGizmoLines(
   cx: number,
   cy: number,
+  cz: number,
   ringR: number,
-  liveAngleDeg: number,
+  liveZDeg: number,
   plateW: number,
   plateD: number,
   hasError: boolean,
-  activeMode: "idle" | "move" | "rotate"
-): { positions: Float32Array; colors: Float32Array; handleX: number; handleY: number } {
+  activeMode: "idle" | "move" | "rotate",
+  activeAxis: GizmoAxis | null,
+  hoveredAxis: GizmoAxis | null,
+  liveAxisDeltaDeg: number
+): { positions: Float32Array; colors: Float32Array } {
   const pos: number[] = [];
   const col: number[] = [];
   const push = (
@@ -525,132 +651,110 @@ function buildSelectedGizmoLines(
     col.push(r, g, b, a, r, g, b, a);
   };
 
-  const zRing = 0.45;
-  const rMain = hasError ? 0.98 : activeMode === "rotate" ? 0.30 : 0.16;
-  const gMain = hasError ? 0.36 : activeMode === "rotate" ? 0.92 : 0.84;
-  const bMain = hasError ? 0.48 : 0.98;
+  const ringPoint = (axis: GizmoAxis, r: number, rad: number): [number, number, number] => {
+    const ca = Math.cos(rad);
+    const sa = Math.sin(rad);
+    if (axis === "z") return [cx + ca * r, cy + sa * r, cz];
+    if (axis === "x") return [cx, cy + ca * r, cz + sa * r];
+    // axis === "y": plano XZ
+    return [cx + ca * r, cy, cz - sa * r];
+  };
 
-  // Anel principal de rotação 360° (64 segmentos lisos) + anel externo de brilho sutil
-  const segs = 64;
-  for (let i = 0; i < segs; i++) {
-    const a0 = (i / segs) * Math.PI * 2;
-    const a1 = ((i + 1) / segs) * Math.PI * 2;
-    push(
-      cx + Math.cos(a0) * ringR,
-      cy + Math.sin(a0) * ringR,
-      zRing,
-      cx + Math.cos(a1) * ringR,
-      cy + Math.sin(a1) * ringR,
-      zRing,
-      rMain,
-      gMain,
-      bMain,
-      activeMode === "rotate" ? 0.98 : 0.86
-    );
-    const rOuter = ringR + 0.8;
-    push(
-      cx + Math.cos(a0) * rOuter,
-      cy + Math.sin(a0) * rOuter,
-      zRing - 0.03,
-      cx + Math.cos(a1) * rOuter,
-      cy + Math.sin(a1) * rOuter,
-      zRing - 0.03,
-      rMain,
-      gMain,
-      bMain,
-      0.28
-    );
-  }
+  const drawAxisCircle = (
+    axis: GizmoAxis,
+    baseRgb: [number, number, number],
+    brightRgb: [number, number, number],
+    tickOffsetRad: number
+  ) => {
+    const isActive = activeMode === "rotate" && activeAxis === axis;
+    const isHovered = activeMode === "idle" && hoveredAxis === axis;
+    const isDimmed = activeMode === "rotate" && activeAxis !== null && activeAxis !== axis;
+    const rgb = isActive || isHovered ? brightRgb : baseRgb;
+    const alpha = isActive ? 1.0 : isHovered ? 0.98 : isDimmed ? 0.22 : 0.84;
 
-  // Marcações de grau (a cada 15°, maiores a cada 90° — giram junto com a peça!)
-  const rotOffsetRad = -(liveAngleDeg * Math.PI) / 180;
-  for (let k = 0; k < 24; k++) {
-    const isCardinal = k % 6 === 0;
-    const ang = rotOffsetRad + (k * Math.PI) / 12;
-    const ca = Math.cos(ang);
-    const sa = Math.sin(ang);
-    const inner = ringR - (isCardinal ? 3.2 : 1.5);
-    const outer = ringR + (isCardinal ? 1.8 : 0.7);
-    push(
-      cx + ca * inner,
-      cy + sa * inner,
-      zRing + 0.02,
-      cx + ca * outer,
-      cy + sa * outer,
-      zRing + 0.02,
-      isCardinal ? 1.0 : rMain,
-      isCardinal ? 1.0 : gMain,
-      isCardinal ? 1.0 : bMain,
-      isCardinal ? 0.92 : 0.45
-    );
-  }
+    const segs = 64;
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      const p0 = ringPoint(axis, ringR, a0);
+      const p1 = ringPoint(axis, ringR, a1);
+      push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], rgb[0], rgb[1], rgb[2], alpha);
 
-  // Ponto da alça interativa ↻ sobre o anel (acompanha o giro em tempo real!)
-  const handleRad = Math.PI * 0.5 + rotOffsetRad;
-  const handleX = cx + Math.cos(handleRad) * ringR;
-  const handleY = cy + Math.sin(handleRad) * ringR;
+      // Anel duplo para linha mais encorpada e fácil de enxergar (especialmente ao passar o mouse)
+      const extraOffset = isActive || isHovered ? 0.9 : 0.55;
+      const q0 = ringPoint(axis, ringR + extraOffset, a0);
+      const q1 = ringPoint(axis, ringR + extraOffset, a1);
+      push(
+        q0[0],
+        q0[1],
+        q0[2],
+        q1[0],
+        q1[1],
+        q1[2],
+        rgb[0],
+        rgb[1],
+        rgb[2],
+        isActive || isHovered ? 0.78 : alpha * 0.38
+      );
+    }
 
-  // Raio visual do centro até a alça quando estiver girando
-  if (activeMode === "rotate") {
-    push(cx, cy, zRing + 0.05, handleX, handleY, zRing + 0.05, 1.0, 1.0, 1.0, 0.82);
-  }
+    // Marcações cardinais de 90° (0°, 90°, 180°, 270°)
+    const ticks = isActive || isHovered ? 12 : 4;
+    for (let k = 0; k < ticks; k++) {
+      const isCard = ticks === 4 || k % 3 === 0;
+      const ang = tickOffsetRad + (k * Math.PI * 2) / ticks;
+      const pIn = ringPoint(axis, ringR - (isCard ? 2.6 : 1.3), ang);
+      const pOut = ringPoint(axis, ringR + (isCard ? 1.6 : 0.7), ang);
+      push(
+        pIn[0],
+        pIn[1],
+        pIn[2],
+        pOut[0],
+        pOut[1],
+        pOut[2],
+        isCard ? 1.0 : rgb[0],
+        isCard ? 1.0 : rgb[1],
+        isCard ? 1.0 : rgb[2],
+        isDimmed ? 0.15 : isCard ? 0.9 : 0.45
+      );
+    }
 
-  // 4 setinhas XY ao redor do anel (indicando arraste livre na chapa)
-  const arrowBase = ringR + 2.8;
-  const arrowTip = ringR + 7.2;
-  const wing = 2.0;
-  const dirs: Array<[number, number]> = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
-  const arrowAlpha = activeMode === "move" ? 0.96 : 0.58;
-  for (const [dx, dy] of dirs) {
-    const px = -dy;
-    const py = dx;
-    const bx = cx + dx * arrowBase;
-    const by = cy + dy * arrowBase;
-    const tx = cx + dx * arrowTip;
-    const ty = cy + dy * arrowTip;
-    push(bx, by, zRing, tx, ty, zRing, rMain, gMain, bMain, arrowAlpha);
-    push(
-      tx,
-      ty,
-      zRing,
-      tx - dx * wing + px * wing * 0.7,
-      ty - dy * wing + py * wing * 0.7,
-      zRing,
-      rMain,
-      gMain,
-      bMain,
-      arrowAlpha
-    );
-    push(
-      tx,
-      ty,
-      zRing,
-      tx - dx * wing - px * wing * 0.7,
-      ty - dy * wing - py * wing * 0.7,
-      zRing,
-      rMain,
-      gMain,
-      bMain,
-      arrowAlpha
-    );
-  }
+    // Ponteiro indicador de ângulo durante a rotação ativa
+    if (isActive) {
+      const zeroPt = ringPoint(axis, ringR, 0);
+      const liveRad = axis === "z" ? -(liveAxisDeltaDeg * Math.PI) / 180 : (liveAxisDeltaDeg * Math.PI) / 180;
+      const curPt = ringPoint(axis, ringR, liveRad);
+      push(cx, cy, cz, zeroPt[0], zeroPt[1], zeroPt[2], rgb[0], rgb[1], rgb[2], 0.45);
+      push(cx, cy, cz, curPt[0], curPt[1], curPt[2], 1.0, 1.0, 1.0, 0.95);
+    }
+  };
 
-  // Guias laser sutis de alinhamento durante arraste na mesa
+  // 1. Círculo AZUL/CIANO horizontal (gira deitado na chapa)
+  drawAxisCircle(
+    "z",
+    hasError ? [0.98, 0.36, 0.48] : [0.16, 0.84, 0.98],
+    [0.62, 0.97, 1.0],
+    -(liveZDeg * Math.PI) / 180
+  );
+
+  // 2. Círculo VERMELHO vertical (eixo X — vira frente/trás, de lado ou de cabeça para baixo)
+  drawAxisCircle("x", [0.96, 0.30, 0.36], [1.0, 0.66, 0.70], (liveAxisDeltaDeg * Math.PI) / 180);
+
+  // 3. Círculo VERDE vertical (eixo Y — vira esquerda/direita, de lado ou de cabeça para baixo)
+  drawAxisCircle("y", [0.20, 0.88, 0.50], [0.62, 1.0, 0.78], (liveAxisDeltaDeg * Math.PI) / 180);
+
+  // Guias sutis na chapa durante arraste XY
   if (activeMode === "move") {
-    push(0, cy, 0.28, plateW, cy, 0.28, rMain, gMain, bMain, 0.42);
-    push(cx, 0, 0.28, cx, plateD, 0.28, rMain, gMain, bMain, 0.42);
+    const rM = hasError ? 0.98 : 0.18;
+    const gM = hasError ? 0.36 : 0.86;
+    const bM = hasError ? 0.48 : 0.98;
+    push(0, cy, 0.28, plateW, cy, 0.28, rM, gM, bM, 0.45);
+    push(cx, 0, 0.28, cx, plateD, 0.28, rM, gM, bM, 0.45);
   }
 
   return {
     positions: new Float32Array(pos),
     colors: new Float32Array(col),
-    handleX,
-    handleY,
   };
 }
 
@@ -675,28 +779,57 @@ interface LabelDescriptor {
   locked: boolean;
 }
 
+interface OrigPieceSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  angle: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  topZ: number;
+}
+
 interface LiveTransform3D {
   mode: "move" | "rotate";
-  id: string;
+  axis: GizmoAxis;
+  ids: string[];
+  idSet: Set<string>;
+  primaryId: string;
+  wasAlreadySelectedMulti: boolean;
+  origById: Map<string, OrigPieceSnapshot>;
   pointerId: number;
   startClientX: number;
   startClientY: number;
+  lastClientX: number;
+  lastClientY: number;
   moved: boolean;
   // Move
   grabZ: number;
   startWorldX: number;
   startWorldY: number;
-  origX: number;
-  origY: number;
   dxMm: number;
   dyMm: number;
-  // Rotate
+  // Rotate (X, Y ou Z)
   centerX: number;
   centerY: number;
-  lastPointerAngleRad: number;
+  centerZ: number;
+  lastPointerAngleRad: number | null;
   accumRad: number;
   origAngleDeg: number;
   deltaAngleDeg: number;
+}
+
+interface MarqueeState {
+  pointerId: number;
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  moved: boolean;
+  additive: boolean;
+  prevIds: string[];
+  liveHitIds: Set<string>;
 }
 
 interface CameraAnim {
@@ -715,13 +848,14 @@ export interface PlateWebGLViewProps {
   trianglesById: Map<string, Float32Array>;
   displayLabelById: Map<string, string>;
   lockedIds: Set<string>;
-  selectedId: string | null;
+  selectedIds: Set<string>;
   collisions: CollisionReport;
   maxModelZ: number;
-  onSelect: (id: string | null) => void;
-  onMovePiece: (id: string, x: number, y: number) => void;
+  onSelectIds: (ids: string[]) => void;
+  onMovePieces: (moves: Array<{ id: string; x: number; y: number }>) => void;
   onRotatePiece: (id: string, deltaDeg: number) => void;
-  onSetPieceAngle: (id: string, angleDeg: number) => void;
+  onRotatePiecesZ: (updates: Array<{ id: string; centerX: number; centerY: number; angle: number }>) => void;
+  onTiltPieces3D: (ids: string[], axis: "x" | "y", angleDeg: number) => void;
 }
 
 export function PlateWebGLView({
@@ -733,17 +867,19 @@ export function PlateWebGLView({
   trianglesById,
   displayLabelById,
   lockedIds,
-  selectedId,
+  selectedIds,
   collisions,
   maxModelZ,
-  onSelect,
-  onMovePiece,
+  onSelectIds,
+  onMovePieces,
   onRotatePiece,
-  onSetPieceAngle,
+  onRotatePiecesZ,
+  onTiltPieces3D,
 }: PlateWebGLViewProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frontElRef = useRef<HTMLDivElement>(null);
-  const rotateKnobElRef = useRef<HTMLButtonElement>(null);
+  const marqueeElRef = useRef<HTMLDivElement>(null);
   const liveHudElRef = useRef<HTMLDivElement>(null);
   const labelElMapRef = useRef(new Map<string, HTMLButtonElement>());
 
@@ -805,8 +941,11 @@ export function PlateWebGLView({
   const liveTransformRef = useRef<LiveTransform3D | null>(null);
   const liveCollisionRef = useRef<CollisionReport | null>(null);
   const lastCollisionCheckRef = useRef<number>(0);
+  const hoveredAxisRef = useRef<GizmoAxis | null>(null);
+  const lastGizmoCenterRef = useRef<GizmoCenterInfo | null>(null);
+  const marqueeRef = useRef<MarqueeState | null>(null);
 
-  // Interação de câmera (órbita / pan)
+  // Interação de câmera (botão direito = órbita 360°, botão do meio / Shift+direito = pan)
   const camDragRef = useRef<{
     mode: "orbit" | "pan";
     pointerId: number;
@@ -817,22 +956,21 @@ export function PlateWebGLView({
     moved: boolean;
   } | null>(null);
 
-  const [interactionMode, setInteractionMode] = useState<"edit" | "camera">("edit");
   const [colorMode, setColorMode] = useState<"halot" | "patient">("halot");
   const [showLabels, setShowLabels] = useState<boolean>(true);
-  const [cursorKind, setCursorKind] = useState<"orbit" | "move" | "rotate" | "dragging">("orbit");
+  const [cursorKind, setCursorKind] = useState<"default" | "move" | "rotate" | "dragging">("default");
   const [webglError, setWebglError] = useState<string | null>(null);
 
   // Refs espelhados para callbacks nativos (wheel / pointer) sempre verem valores atuais
-  const selectedIdRef = useRef(selectedId);
-  selectedIdRef.current = selectedId;
+  const selectedIdsRef = useRef(selectedIds);
+  selectedIdsRef.current = selectedIds;
   const onRotatePieceRef = useRef(onRotatePiece);
   onRotatePieceRef.current = onRotatePiece;
 
   const labelDescriptors = useMemo<LabelDescriptor[]>(() => {
     return placed.map((p, idx) => {
       const hasError = collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
-      const isSelected = p.id === selectedId;
+      const isSelected = selectedIds.has(p.id);
       const rgb = hasError
         ? ERROR_RESIN_RGB
         : isSelected
@@ -849,16 +987,7 @@ export function PlateWebGLView({
         locked: lockedIds.has(p.id),
       };
     });
-  }, [placed, collisions, selectedId, colorMode, displayLabelById, lockedIds]);
-
-  const totalTriangles = useMemo(() => {
-    let sum = 0;
-    for (const p of placed) {
-      const tris = trianglesById.get(p.id);
-      if (tris && tris.length >= 9) sum += Math.floor(tris.length / 9);
-    }
-    return sum;
-  }, [placed, trianglesById]);
+  }, [placed, collisions, selectedIds, colorMode, displayLabelById, lockedIds]);
 
   // Inicializa contexto WebGL2 (com fallback WebGL1) uma única vez
   useEffect(() => {
@@ -1121,7 +1250,7 @@ export function PlateWebGLView({
     [trianglesById]
   );
 
-  // Calcula (com cache!) a matriz 3D base + aplica deslocamento/giro ao vivo em O(1) na GPU!
+  // Calcula (com cache!) a matriz 3D base + aplica deslocamento ou giro 3D (X/Y/Z) ao vivo em O(1) na GPU!
   const computePieceTransform = useCallback(
     (p: PlacedItem, live: LiveTransform3D | null) => {
       const tris = trianglesById.get(p.id);
@@ -1148,7 +1277,7 @@ export function PlateWebGLView({
         baseMatrix = mat4Placement(0, p.x, p.y, 0);
       }
 
-      const isLive = live !== null && live.id === p.id;
+      const isLive = live !== null && live.idSet.has(p.id);
       if (!isLive) {
         return {
           matrix: baseMatrix,
@@ -1161,9 +1290,17 @@ export function PlateWebGLView({
         };
       }
 
+      const snap = live.origById.get(p.id);
+      const origX = snap?.x ?? p.x;
+      const origY = snap?.y ?? p.y;
+      const origAngle = snap?.angle ?? p.angle;
+      const pieceCx = snap?.cx ?? p.x + p.placedW * 0.5;
+      const pieceCy = snap?.cy ?? p.y + p.placedD * 0.5;
+      const pieceCz = snap?.cz ?? topZ * 0.5;
+
       if (live.mode === "move") {
-        const curX = live.origX + live.dxMm;
-        const curY = live.origY + live.dyMm;
+        const curX = origX + live.dxMm;
+        const curY = origY + live.dyMm;
         const dxFromPlaced = curX - p.x;
         const dyFromPlaced = curY - p.y;
         const m = new Float32Array(baseMatrix);
@@ -1175,22 +1312,44 @@ export function PlateWebGLView({
           curY,
           curCx: curX + p.placedW * 0.5,
           curCy: curY + p.placedD * 0.5,
-          liveAngleDeg: p.angle,
+          liveAngleDeg: origAngle,
           topZ,
         };
       }
 
-      // Live 360° GPU rotation around the piece's exact world center!
-      const rotM = mat4RotateAboutPointZ(live.centerX, live.centerY, live.deltaAngleDeg);
+      if (live.axis === "z") {
+        // Giro horizontal (Z) em torno do centro da seleção (funciona p/ 1 ou vários modelos juntos!)
+        const rotM = mat4RotateAboutPointZ(live.centerX, live.centerY, live.deltaAngleDeg);
+        const m = mat4Multiply(rotM, baseMatrix);
+        const rad = (live.deltaAngleDeg * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        const vx = pieceCx - live.centerX;
+        const vy = pieceCy - live.centerY;
+        const curCx = live.centerX + vx * c + vy * s;
+        const curCy = live.centerY - vx * s + vy * c;
+        return {
+          matrix: m,
+          curX: p.x,
+          curY: p.y,
+          curCx,
+          curCy,
+          liveAngleDeg: (((origAngle + live.deltaAngleDeg) % 360) + 360) % 360,
+          topZ,
+        };
+      }
+
+      // Giro vertical 3D (X vermelho ou Y verde): gira cada modelo selecionado em torno do próprio centro 3D!
+      const rotM = mat4RotateAboutPointAxis(pieceCx, pieceCy, pieceCz, live.axis, live.deltaAngleDeg);
       const m = mat4Multiply(rotM, baseMatrix);
       return {
         matrix: m,
         curX: p.x,
         curY: p.y,
-        curCx: live.centerX,
-        curCy: live.centerY,
-        liveAngleDeg: (((live.origAngleDeg + live.deltaAngleDeg) % 360) + 360) % 360,
-        topZ,
+        curCx: pieceCx,
+        curCy: pieceCy,
+        liveAngleDeg: origAngle,
+        topZ: Math.max(topZ, Math.max(p.placedW, p.placedD) * 0.65),
       };
     },
     [trianglesById]
@@ -1200,7 +1359,7 @@ export function PlateWebGLView({
     (aspect: number) => {
       const cam = cameraRef.current;
       const baseRadius = Math.hypot(plateW, plateD) * 1.02;
-      const r = Math.max(60, baseRadius * cam.distance);
+      const r = Math.max(55, baseRadius * cam.distance);
       const targetX = plateW * 0.5 + cam.panX;
       const targetY = plateD * 0.5 + cam.panY;
       const targetZ = Math.max(6, (maxModelZ || 18) * 0.35);
@@ -1211,22 +1370,25 @@ export function PlateWebGLView({
       const eyeY = targetY - Math.cos(cam.azimuth) * cosE * r;
       const eyeZ = targetZ + sinE * r;
 
-      const proj = mat4Perspective((36 * Math.PI) / 180, aspect, 1.0, r * 8 + 500);
+      const proj = mat4Perspective((36 * Math.PI) / 180, aspect, 1.0, r * 8 + 600);
       const view = mat4LookAt([eyeX, eyeY, eyeZ], [targetX, targetY, targetZ], [0, 0, 1]);
       const vp = mat4Multiply(proj, view);
-      return { vp, eye: [eyeX, eyeY, eyeZ] as [number, number, number] };
+      return {
+        vp,
+        eye: [eyeX, eyeY, eyeZ] as [number, number, number],
+        target: [targetX, targetY, targetZ] as [number, number, number],
+      };
     },
     [plateW, plateD, maxModelZ]
   );
 
-  // Render principal em GPU (WebGL — 100% dos triângulos sólidos + Gizmo 3D de mover/girar!)
+  // Render principal em GPU (WebGL — malha 100% + Gizmo 3D de 3 círculos + caixa de seleção)
   const renderScene = useCallback(() => {
     const canvas = canvasRef.current;
     const gl = glRef.current;
     const progs = programsRef.current;
     if (!canvas || !gl || !progs || !(plateW > 0 && plateD > 0)) return;
 
-    // Avança animação suave de câmera (presets 3D/Topo/Frente/Lateral)
     const anim = camAnimRef.current;
     let needsMoreFrames = false;
     if (anim) {
@@ -1303,21 +1465,53 @@ export function PlateWebGLView({
     gl.disable(gl.BLEND);
 
     const live = liveTransformRef.current;
+    const marquee = marqueeRef.current;
     const effCol = liveCollisionRef.current || collisions;
-    const activePieceId = live?.id || selectedId;
-    const activePiece = activePieceId ? placed.find((p) => p.id === activePieceId) || null : null;
 
-    // 3. Modelos odontológicos 3D em resolução 100% completa (ZERO subsampling!)
+    // Conjunto efetivo de selecionados (inclui prévia ao vivo da caixa de seleção estilo Windows!)
+    const effectiveSelected = new Set<string>();
+    if (marquee && marquee.moved) {
+      if (marquee.additive) marquee.prevIds.forEach((id) => effectiveSelected.add(id));
+      marquee.liveHitIds.forEach((id) => effectiveSelected.add(id));
+    } else if (live) {
+      live.ids.forEach((id) => effectiveSelected.add(id));
+    } else {
+      selectedIds.forEach((id) => effectiveSelected.add(id));
+    }
+
+    // 3. Modelos odontológicos 3D em resolução 100% completa
     gl.useProgram(progs.mesh);
     gl.uniformMatrix4fv(progs.uMeshViewProj, false, vp);
     gl.uniform3f(progs.uMeshCameraPos, eye[0], eye[1], eye[2]);
     gl.uniform1f(progs.uMeshIsPlate, 0.0);
 
+    let selMinX = Infinity;
+    let selMaxX = -Infinity;
+    let selMinY = Infinity;
+    let selMaxY = -Infinity;
+    let selMaxZ = 0;
+    let selCount = 0;
+    let selHasErr = false;
+    let singleLiveZDeg = 0;
+
     placed.forEach((p, idx) => {
       const hasError = effCol.collidingIds.has(p.id) || effCol.outOfBoundsIds.has(p.id);
-      const isSelected = p.id === activePieceId;
+      const isSelected = effectiveSelected.has(p.id);
       const mesh = getMeshVbo(gl, p);
       const tr = computePieceTransform(p, live);
+
+      if (isSelected) {
+        selCount++;
+        if (hasError) selHasErr = true;
+        const halfW = p.placedW * 0.5;
+        const halfD = p.placedD * 0.5;
+        if (tr.curCx - halfW < selMinX) selMinX = tr.curCx - halfW;
+        if (tr.curCx + halfW > selMaxX) selMaxX = tr.curCx + halfW;
+        if (tr.curCy - halfD < selMinY) selMinY = tr.curCy - halfD;
+        if (tr.curCy + halfD > selMaxY) selMaxY = tr.curCy + halfD;
+        if (tr.topZ > selMaxZ) selMaxZ = tr.topZ;
+        singleLiveZDeg = tr.liveAngleDeg;
+      }
 
       const rgb = hasError
         ? ERROR_RESIN_RGB
@@ -1336,7 +1530,7 @@ export function PlateWebGLView({
       gl.vertexAttribPointer(progs.meshPosLoc, 3, gl.FLOAT, false, 0, 0);
       gl.drawArrays(gl.TRIANGLES, 0, mesh.vertexCount);
 
-      // Atualiza etiqueta do paciente diretamente no DOM (acompanha o arraste em 120 FPS!)
+      // Atualiza etiqueta do paciente diretamente no DOM (120 FPS)
       const el = labelElMapRef.current.get(p.id);
       if (el) {
         const proj = projectPoint3D(vp, tr.curCx, tr.curCy, tr.topZ + 4, cssW, cssH);
@@ -1349,26 +1543,38 @@ export function PlateWebGLView({
       }
     });
 
-    // 4. Gizmo 3D de seleção + anel de giro 360° + setas XY + guias laser (com raio-X sutil atrás de peças vizinhas!)
-    let knobScreen: { sx: number; sy: number; visible: boolean; hasError: boolean } | null = null;
-    let hudInfo: { sx: number; sy: number; text: string; hasError: boolean } | null = null;
+    // 4. Gizmo 3D Esférico estilo Halot Box (Círculo Azul Z + Vermelho X + Verde Y)
+    let hudInfo: { sx: number; sy: number; text: string; borderColor: string; bgColor: string } | null = null;
 
-    if (activePiece && gizmoVboRef.current && interactionMode === "edit") {
-      const tr = computePieceTransform(activePiece, live);
-      const hasErr =
-        effCol.collidingIds.has(activePiece.id) || effCol.outOfBoundsIds.has(activePiece.id);
-      const ringR = Math.hypot(activePiece.placedW, activePiece.placedD) * 0.5 + 4.5;
-      const gizmoMode: "idle" | "move" | "rotate" =
-        live && live.id === activePiece.id ? live.mode : "idle";
+    if (selCount > 0 && gizmoVboRef.current && !(marquee && marquee.moved)) {
+      const gCx =
+        live && live.mode === "rotate" ? live.centerX : (selMinX + selMaxX) * 0.5;
+      const gCy =
+        live && live.mode === "rotate" ? live.centerY : (selMinY + selMaxY) * 0.5;
+      const gCz =
+        live && live.mode === "rotate" ? live.centerZ : Math.max(selMaxZ * 0.5, 10);
+      const spanW = Math.max(12, selMaxX - selMinX);
+      const spanD = Math.max(12, selMaxY - selMinY);
+      const rawR = Math.max(Math.hypot(spanW, spanD) * 0.5 + 4.5, selMaxZ * 0.58 + 5);
+      const ringR = Math.min(Math.max(plateW, plateD) * 0.48, rawR);
+
+      lastGizmoCenterRef.current = { cx: gCx, cy: gCy, cz: gCz, ringR };
+
+      const gizmoMode: "idle" | "move" | "rotate" = live ? live.mode : "idle";
+      const activeAxis: GizmoAxis | null = live && live.mode === "rotate" ? live.axis : null;
       const gizmo = buildSelectedGizmoLines(
-        tr.curCx,
-        tr.curCy,
+        gCx,
+        gCy,
+        gCz,
         ringR,
-        tr.liveAngleDeg,
+        selCount === 1 ? singleLiveZDeg : live?.deltaAngleDeg || 0,
         plateW,
         plateD,
-        hasErr,
-        gizmoMode
+        selHasErr,
+        gizmoMode,
+        activeAxis,
+        hoveredAxisRef.current,
+        live?.deltaAngleDeg || 0
       );
 
       gl.enable(gl.BLEND);
@@ -1386,12 +1592,12 @@ export function PlateWebGLView({
       gl.enableVertexAttribArray(progs.lineColLoc);
       gl.vertexAttribPointer(progs.lineColLoc, 4, gl.FLOAT, false, 0, 0);
 
-      // Passo 1: partes visíveis na frente dos modelos (nítido)
+      // Passo 1: partes na frente (nítidas)
       gl.depthMask(false);
       gl.depthFunc(gl.LEQUAL);
       gl.drawArrays(gl.LINES, 0, gizmo.positions.length / 3);
 
-      // Passo 2: partes ocultas atrás de modelos vizinhos (efeito raio-X CAD sutil para sempre enxergar o anel!)
+      // Passo 2: partes ocultas atrás dos modelos / chapa (efeito raio-X CAD!)
       const xrayCol = new Float32Array(gizmo.colors.length);
       for (let i = 0; i < gizmo.colors.length; i += 4) {
         xrayCol[i] = gizmo.colors[i];
@@ -1408,49 +1614,47 @@ export function PlateWebGLView({
       gl.disableVertexAttribArray(progs.lineColLoc);
       gl.disable(gl.BLEND);
 
-      const projKnob = projectPoint3D(vp, gizmo.handleX, gizmo.handleY, 0.8, cssW, cssH);
-      knobScreen = { ...projKnob, hasError: hasErr };
-
-      if (live && live.id === activePiece.id && live.moved) {
-        const projHud = projectPoint3D(vp, tr.curCx, tr.curCy, tr.topZ + 12, cssW, cssH);
+      if (live && live.moved) {
+        const projHud = projectPoint3D(vp, gCx, gCy, selMaxZ + 14, cssW, cssH);
         if (projHud.visible) {
-          const warnPrefix = effCol.outOfBoundsIds.has(activePiece.id)
-            ? "Fora da borda · "
-            : effCol.collidingIds.has(activePiece.id)
-            ? "Encostando · "
-            : "";
-          const text =
-            live.mode === "rotate"
-              ? `${warnPrefix}${Math.round(tr.liveAngleDeg)}° (Shift = 15°)`
-              : `${warnPrefix}x=${(Math.round(tr.curX * 10) / 10).toFixed(1)} · y=${(Math.round(tr.curY * 10) / 10).toFixed(1)} mm`;
-          hudInfo = { sx: projHud.sx, sy: projHud.sy, text, hasError: hasErr };
+          if (live.mode === "rotate") {
+            const normDeg = (((Math.round(live.deltaAngleDeg) % 360) + 360) % 360);
+            const axisLabel = live.axis === "x" ? "X" : live.axis === "y" ? "Y" : "Z";
+            const borderColor =
+              live.axis === "x" ? "#f87171" : live.axis === "y" ? "#34d399" : "#22d3ee";
+            hudInfo = {
+              sx: projHud.sx,
+              sy: projHud.sy,
+              text: `${axisLabel}: ${normDeg}°`,
+              borderColor,
+              bgColor: "rgba(9, 15, 28, 0.94)",
+            };
+          } else {
+            const dxStr = (Math.round(live.dxMm * 10) / 10).toFixed(1);
+            const dyStr = (Math.round(live.dyMm * 10) / 10).toFixed(1);
+            hudInfo = {
+              sx: projHud.sx,
+              sy: projHud.sy,
+              text: selHasErr ? `Colisão · Δ ${dxStr}, ${dyStr} mm` : `Δ ${dxStr}, ${dyStr} mm`,
+              borderColor: selHasErr ? "#fb7185" : "#22d3ee",
+              bgColor: selHasErr ? "rgba(136, 19, 55, 0.95)" : "rgba(9, 15, 28, 0.94)",
+            };
+          }
         }
       }
+    } else {
+      lastGizmoCenterRef.current = null;
     }
 
-    // Atualiza botão flutuante de giro 360° (↻) sobre o anel 3D
-    const knobEl = rotateKnobElRef.current;
-    if (knobEl) {
-      if (knobScreen && knobScreen.visible) {
-        knobEl.style.visibility = "visible";
-        knobEl.style.transform = `translate3d(${knobScreen.sx.toFixed(1)}px, ${knobScreen.sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-        knobEl.style.borderColor = knobScreen.hasError ? "#fb7185" : "#22d3ee";
-      } else {
-        knobEl.style.visibility = "hidden";
-      }
-    }
-
-    // Atualiza HUD ao vivo de coordenada / grau
+    // Atualiza HUD ao vivo
     const hudEl = liveHudElRef.current;
     if (hudEl) {
       if (hudInfo) {
         hudEl.style.visibility = "visible";
         hudEl.style.transform = `translate3d(${hudInfo.sx.toFixed(1)}px, ${hudInfo.sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
         hudEl.textContent = hudInfo.text;
-        hudEl.style.borderColor = hudInfo.hasError ? "#fb7185" : "#22d3ee";
-        hudEl.style.backgroundColor = hudInfo.hasError
-          ? "rgba(136, 19, 55, 0.95)"
-          : "rgba(9, 15, 28, 0.94)";
+        hudEl.style.borderColor = hudInfo.borderColor;
+        hudEl.style.backgroundColor = hudInfo.bgColor;
       } else {
         hudEl.style.visibility = "hidden";
       }
@@ -1479,9 +1683,8 @@ export function PlateWebGLView({
     plateD,
     placed,
     collisions,
-    selectedId,
+    selectedIds,
     colorMode,
-    interactionMode,
     computeSceneCamera,
     ensurePlateGeometry,
     getMeshVbo,
@@ -1508,27 +1711,89 @@ export function PlateWebGLView({
     return () => ro.disconnect();
   }, [scheduleRender]);
 
-  // Wheel não-passivo: zoom suave (ou Alt + Roda = girar modelo selecionado em ±5°!)
+  // Scroll estilo Halot Box: avança para onde você aponta/olha e recua no sentido oposto!
+  // Ex.: olhando/apontando para a esquerda e rolando para trás, a câmera recua para a direita!
   useEffect(() => {
+    const container = containerRef.current;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!container || !canvas) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      if (e.altKey && selectedIdRef.current) {
-        onRotatePieceRef.current(selectedIdRef.current, e.deltaY < 0 ? 5 : -5);
+      if (e.altKey && selectedIdsRef.current.size === 1) {
+        const onlyId = Array.from(selectedIdsRef.current)[0];
+        onRotatePieceRef.current(onlyId, e.deltaY < 0 ? 5 : -5);
         return;
       }
+
       camAnimRef.current = null;
-      const factor = e.deltaY < 0 ? 0.88 : 1.13;
-      cameraRef.current.distance = Math.max(
-        0.26,
-        Math.min(2.6, +(cameraRef.current.distance * factor).toFixed(4))
-      );
+      const rect = canvas.getBoundingClientRect();
+      const cssW = Math.max(320, rect.width || 900);
+      const cssH = Math.max(320, rect.height || 520);
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const aspect = cssW / cssH;
+
+      const beforeCam = computeSceneCamera(aspect);
+      const invBefore = mat4Invert(beforeCam.vp);
+      const cam = cameraRef.current;
+      const oldDist = cam.distance;
+      const factor = e.deltaY < 0 ? 0.87 : 1.15;
+      const newDist = Math.max(0.22, Math.min(3.0, +(oldDist * factor).toFixed(4)));
+
+      if (invBefore && newDist !== oldDist) {
+        const rayBefore = unprojectRay(invBefore, mx, my, cssW, cssH);
+        const maxReach = Math.hypot(plateW, plateD) * 2.4;
+
+        // Tenta ancorar primeiro no plano da chapa Z=0; em ângulos bem rasos usa o plano perpendicular à câmera
+        let planePt: [number, number, number] = [beforeCam.target[0], beforeCam.target[1], 0];
+        let planeN: [number, number, number] = [0, 0, 1];
+        let hitBefore = rayBefore
+          ? intersectRayPlane(rayBefore, planePt[0], planePt[1], planePt[2], planeN[0], planeN[1], planeN[2])
+          : null;
+
+        if (
+          !hitBefore ||
+          Math.hypot(hitBefore.x - beforeCam.target[0], hitBefore.y - beforeCam.target[1]) > maxReach
+        ) {
+          const fx = beforeCam.target[0] - beforeCam.eye[0];
+          const fy = beforeCam.target[1] - beforeCam.eye[1];
+          const fz = beforeCam.target[2] - beforeCam.eye[2];
+          const fLen = Math.hypot(fx, fy, fz) || 1;
+          planePt = [beforeCam.target[0], beforeCam.target[1], beforeCam.target[2]];
+          planeN = [fx / fLen, fy / fLen, fz / fLen];
+          hitBefore = rayBefore
+            ? intersectRayPlane(rayBefore, planePt[0], planePt[1], planePt[2], planeN[0], planeN[1], planeN[2])
+            : null;
+        }
+
+        cam.distance = newDist;
+
+        if (hitBefore) {
+          const afterCam = computeSceneCamera(aspect);
+          const invAfter = mat4Invert(afterCam.vp);
+          const rayAfter = invAfter ? unprojectRay(invAfter, mx, my, cssW, cssH) : null;
+          const hitAfter = rayAfter
+            ? intersectRayPlane(rayAfter, planePt[0], planePt[1], planePt[2], planeN[0], planeN[1], planeN[2])
+            : null;
+          if (hitAfter) {
+            const dx = hitBefore.x - hitAfter.x;
+            const dy = hitBefore.y - hitAfter.y;
+            const maxStep = Math.hypot(plateW, plateD) * 0.45;
+            if (Math.hypot(dx, dy) <= maxStep) {
+              cam.panX = Math.max(-plateW * 1.4, Math.min(plateW * 1.4, cam.panX + dx));
+              cam.panY = Math.max(-plateD * 1.4, Math.min(plateD * 1.4, cam.panY + dy));
+            }
+          }
+        }
+      } else {
+        cam.distance = newDist;
+      }
+
       scheduleRender();
     };
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", onWheel);
-  }, [scheduleRender]);
+    container.addEventListener("wheel", onWheel, { passive: false });
+    return () => container.removeEventListener("wheel", onWheel);
+  }, [computeSceneCamera, plateW, plateD, scheduleRender]);
 
   // Helper: converte clientX/clientY para ponto no plano horizontal Z = zPlane
   const clientToPlaneZ = useCallback((clientX: number, clientY: number, zPlane: number) => {
@@ -1545,6 +1810,116 @@ export function PlateWebGLView({
       zPlane
     );
   }, []);
+
+  // Hit-test exato em pixels de tela nos 3 círculos de rotação (Azul Z, Vermelho X, Verde Y)!
+  const hitTestGizmoRings = useCallback(
+    (clientX: number, clientY: number): GizmoAxis | null => {
+      const canvas = canvasRef.current;
+      const vp = lastVpRef.current;
+      const gc = lastGizmoCenterRef.current;
+      if (!canvas || !vp || !gc) return null;
+
+      const rect = canvas.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
+      const cssW = rect.width;
+      const cssH = rect.height;
+
+      const ringPt = (axis: GizmoAxis, rad: number): [number, number, number] => {
+        const ca = Math.cos(rad);
+        const sa = Math.sin(rad);
+        if (axis === "z") return [gc.cx + ca * gc.ringR, gc.cy + sa * gc.ringR, gc.cz];
+        if (axis === "x") return [gc.cx, gc.cy + ca * gc.ringR, gc.cz + sa * gc.ringR];
+        return [gc.cx + ca * gc.ringR, gc.cy, gc.cz - sa * gc.ringR];
+      };
+
+      let bestAxis: GizmoAxis | null = null;
+      let bestScore = Infinity;
+      const grabTolPx = 14;
+      const segs = 48;
+
+      (["x", "y", "z"] as const).forEach((axis) => {
+        let minDist = Infinity;
+        let minNdcZ = 2;
+        let prev = projectPoint3D(vp, ...ringPt(axis, 0), cssW, cssH);
+        for (let i = 1; i <= segs; i++) {
+          const cur = projectPoint3D(vp, ...ringPt(axis, (i / segs) * Math.PI * 2), cssW, cssH);
+          if (prev.visible && cur.visible) {
+            const d = distPointToSegment2D(mx, my, prev.sx, prev.sy, cur.sx, cur.sy);
+            if (d < minDist) {
+              minDist = d;
+              minNdcZ = Math.min(prev.ndcZ, cur.ndcZ);
+            }
+          }
+          prev = cur;
+        }
+        if (minDist <= grabTolPx) {
+          // Desempate por proximidade + profundidade (anel da frente vence no cruzamento)
+          const score = minDist + minNdcZ * 4;
+          if (score < bestScore) {
+            bestScore = score;
+            bestAxis = axis;
+          }
+        }
+      });
+
+      return bestAxis;
+    },
+    []
+  );
+
+  // Calcula quais modelos estão dentro do retângulo de seleção (estilo área de trabalho Windows!)
+  const computePiecesInMarquee = useCallback(
+    (x0: number, y0: number, x1: number, y1: number): Set<string> => {
+      const hits = new Set<string>();
+      const canvas = canvasRef.current;
+      const vp = lastVpRef.current;
+      if (!canvas || !vp) return hits;
+
+      const rect = canvas.getBoundingClientRect();
+      const cssW = rect.width;
+      const cssH = rect.height;
+      const left = Math.min(x0, x1);
+      const right = Math.max(x0, x1);
+      const top = Math.min(y0, y1);
+      const bottom = Math.max(y0, y1);
+
+      for (const p of placed) {
+        const tr = computePieceTransform(p, null);
+        const corners: Array<[number, number, number]> = [
+          [p.x, p.y, 0],
+          [p.x + p.placedW, p.y, 0],
+          [p.x + p.placedW, p.y + p.placedD, 0],
+          [p.x, p.y + p.placedD, 0],
+          [p.x, p.y, tr.topZ],
+          [p.x + p.placedW, p.y, tr.topZ],
+          [p.x + p.placedW, p.y + p.placedD, tr.topZ],
+          [p.x, p.y + p.placedD, tr.topZ],
+          [tr.curCx, tr.curCy, tr.topZ * 0.5],
+        ];
+        let pMinX = Infinity;
+        let pMaxX = -Infinity;
+        let pMinY = Infinity;
+        let pMaxY = -Infinity;
+        let anyVis = false;
+        for (const [cx, cy, cz] of corners) {
+          const pr = projectPoint3D(vp, cx, cy, cz, cssW, cssH);
+          if (pr.visible) {
+            anyVis = true;
+            if (pr.sx < pMinX) pMinX = pr.sx;
+            if (pr.sx > pMaxX) pMaxX = pr.sx;
+            if (pr.sy < pMinY) pMinY = pr.sy;
+            if (pr.sy > pMaxY) pMaxY = pr.sy;
+          }
+        }
+        if (anyVis && pMaxX >= left && pMinX <= right && pMaxY >= top && pMinY <= bottom) {
+          hits.add(p.id);
+        }
+      }
+      return hits;
+    },
+    [placed, computePieceTransform]
+  );
 
   // GPU Color-ID Picking (1×1 scissor, < 0,2 ms — acerta exatamente cada dente!)
   const pickPieceAtClient = useCallback(
@@ -1625,34 +2000,102 @@ export function PlateWebGLView({
     [placed, getMeshVbo, computePieceTransform]
   );
 
-  // Inicia arraste de modelo na chapa 3D
+  // Monta snapshot de 1 ou vários modelos selecionados para mover/girar juntos
+  const buildOrigSnapshots = useCallback(
+    (ids: string[]) => {
+      const map = new Map<string, OrigPieceSnapshot>();
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let maxZ = 0;
+      for (const id of ids) {
+        const p = placed.find((x) => x.id === id);
+        if (!p) continue;
+        const tr = computePieceTransform(p, null);
+        const cx = p.x + p.placedW * 0.5;
+        const cy = p.y + p.placedD * 0.5;
+        map.set(id, {
+          id,
+          x: p.x,
+          y: p.y,
+          angle: p.angle,
+          cx,
+          cy,
+          cz: tr.topZ * 0.5,
+          topZ: tr.topZ,
+        });
+        if (p.x < minX) minX = p.x;
+        if (p.x + p.placedW > maxX) maxX = p.x + p.placedW;
+        if (p.y < minY) minY = p.y;
+        if (p.y + p.placedD > maxY) maxY = p.y + p.placedD;
+        if (tr.topZ > maxZ) maxZ = tr.topZ;
+      }
+      return {
+        map,
+        centerX: Number.isFinite(minX) ? (minX + maxX) * 0.5 : plateW * 0.5,
+        centerY: Number.isFinite(minY) ? (minY + maxY) * 0.5 : plateD * 0.5,
+        centerZ: Math.max(maxZ * 0.5, 10),
+        maxZ,
+      };
+    },
+    [placed, computePieceTransform, plateW, plateD]
+  );
+
+  // Inicia arraste de 1 ou todos os modelos selecionados na chapa 3D
   const beginPieceMove = useCallback(
-    (piece: PlacedItem, pointerId: number, clientX: number, clientY: number) => {
-      const tr = computePieceTransform(piece, null);
-      const grabZ = Math.min(tr.topZ * 0.42, 10);
+    (
+      clickedPiece: PlacedItem,
+      pointerId: number,
+      clientX: number,
+      clientY: number,
+      shiftKey: boolean
+    ) => {
+      if (shiftKey) {
+        const next = new Set(selectedIds);
+        if (next.has(clickedPiece.id)) next.delete(clickedPiece.id);
+        else next.add(clickedPiece.id);
+        onSelectIds(Array.from(next));
+        return false;
+      }
+
+      const alreadyInMulti = selectedIds.has(clickedPiece.id) && selectedIds.size > 1;
+      const moveIds = alreadyInMulti ? Array.from(selectedIds) : [clickedPiece.id];
+      if (!alreadyInMulti) {
+        onSelectIds([clickedPiece.id]);
+      }
+
+      const snaps = buildOrigSnapshots(moveIds);
+      const primarySnap = snaps.map.get(clickedPiece.id);
+      const grabZ = Math.min((primarySnap?.topZ || 14) * 0.42, 10);
       const worldPt = clientToPlaneZ(clientX, clientY, grabZ) || clientToPlaneZ(clientX, clientY, 0);
       if (!worldPt) return false;
 
-      onSelect(piece.id);
       liveTransformRef.current = {
         mode: "move",
-        id: piece.id,
+        axis: "z",
+        ids: moveIds,
+        idSet: new Set(moveIds),
+        primaryId: clickedPiece.id,
+        wasAlreadySelectedMulti: alreadyInMulti,
+        origById: snaps.map,
         pointerId,
         startClientX: clientX,
         startClientY: clientY,
+        lastClientX: clientX,
+        lastClientY: clientY,
         moved: false,
         grabZ,
         startWorldX: worldPt.x,
         startWorldY: worldPt.y,
-        origX: piece.x,
-        origY: piece.y,
         dxMm: 0,
         dyMm: 0,
-        centerX: piece.x + piece.placedW * 0.5,
-        centerY: piece.y + piece.placedD * 0.5,
-        lastPointerAngleRad: 0,
+        centerX: snaps.centerX,
+        centerY: snaps.centerY,
+        centerZ: snaps.centerZ,
+        lastPointerAngleRad: null,
         accumRad: 0,
-        origAngleDeg: piece.angle,
+        origAngleDeg: clickedPiece.angle,
         deltaAngleDeg: 0,
       };
       liveCollisionRef.current = null;
@@ -1660,38 +2103,74 @@ export function PlateWebGLView({
       scheduleRender();
       return true;
     },
-    [computePieceTransform, clientToPlaneZ, onSelect, scheduleRender]
+    [selectedIds, onSelectIds, buildOrigSnapshots, clientToPlaneZ, scheduleRender]
   );
 
-  // Inicia rotação 360° ao vivo no anel 3D
-  const beginPieceRotate = useCallback(
-    (piece: PlacedItem, pointerId: number, clientX: number, clientY: number) => {
-      const worldPt = clientToPlaneZ(clientX, clientY, 0.45) || clientToPlaneZ(clientX, clientY, 0);
-      if (!worldPt) return false;
+  // Calcula ângulo do cursor no plano do anel escolhido (X, Y ou Z)
+  const pointerAngleOnAxisPlane = useCallback(
+    (clientX: number, clientY: number, axis: GizmoAxis, cx: number, cy: number, cz: number): number | null => {
+      const canvas = canvasRef.current;
+      const invVp = lastInvVpRef.current;
+      if (!canvas || !invVp) return null;
+      const rect = canvas.getBoundingClientRect();
+      const ray = unprojectRay(invVp, clientX - rect.left, clientY - rect.top, rect.width, rect.height);
+      if (!ray) return null;
 
-      const cx = piece.x + piece.placedW * 0.5;
-      const cy = piece.y + piece.placedD * 0.5;
-      const startAng = Math.atan2(worldPt.y - cy, worldPt.x - cx);
+      const nx = axis === "x" ? 1 : 0;
+      const ny = axis === "y" ? 1 : 0;
+      const nz = axis === "z" ? 1 : 0;
+      // Se a câmera estiver olhando quase de quina (raso demais no plano), usa fallback suave em tela
+      const grazing = Math.abs(ray.dx * nx + ray.dy * ny + ray.dz * nz);
+      if (grazing < 0.14) return null;
+
+      const hit = intersectRayPlane(ray, cx, cy, cz, nx, ny, nz);
+      if (!hit) return null;
+
+      if (axis === "z") return Math.atan2(hit.y - cy, hit.x - cx);
+      if (axis === "x") return Math.atan2(hit.z - cz, hit.y - cy);
+      // axis === "y": plano XZ
+      return Math.atan2(-(hit.z - cz), hit.x - cx);
+    },
+    []
+  );
+
+  // Inicia rotação 3D ao vivo nos 3 círculos (Azul Z, Vermelho X ou Verde Y)
+  const beginPieceRotateAxis = useCallback(
+    (axis: GizmoAxis, pointerId: number, clientX: number, clientY: number) => {
+      const ids = Array.from(selectedIds);
+      if (ids.length === 0) return false;
+      const snaps = buildOrigSnapshots(ids);
+      const gc = lastGizmoCenterRef.current;
+      const cx = gc?.cx ?? snaps.centerX;
+      const cy = gc?.cy ?? snaps.centerY;
+      const cz = gc?.cz ?? snaps.centerZ;
+      const startAng = pointerAngleOnAxisPlane(clientX, clientY, axis, cx, cy, cz);
 
       liveTransformRef.current = {
         mode: "rotate",
-        id: piece.id,
+        axis,
+        ids,
+        idSet: new Set(ids),
+        primaryId: ids[0],
+        wasAlreadySelectedMulti: false,
+        origById: snaps.map,
         pointerId,
         startClientX: clientX,
         startClientY: clientY,
+        lastClientX: clientX,
+        lastClientY: clientY,
         moved: false,
-        grabZ: 0.45,
-        startWorldX: worldPt.x,
-        startWorldY: worldPt.y,
-        origX: piece.x,
-        origY: piece.y,
+        grabZ: cz,
+        startWorldX: cx,
+        startWorldY: cy,
         dxMm: 0,
         dyMm: 0,
         centerX: cx,
         centerY: cy,
+        centerZ: cz,
         lastPointerAngleRad: startAng,
         accumRad: 0,
-        origAngleDeg: piece.angle,
+        origAngleDeg: ids.length === 1 ? snaps.map.get(ids[0])?.angle || 0 : 0,
         deltaAngleDeg: 0,
       };
       liveCollisionRef.current = null;
@@ -1699,14 +2178,19 @@ export function PlateWebGLView({
       scheduleRender();
       return true;
     },
-    [clientToPlaneZ, scheduleRender]
+    [selectedIds, buildOrigSnapshots, pointerAngleOnAxisPlane, scheduleRender]
   );
 
-  // Atualiza arraste ou rotação ao vivo + colisão em tempo real (throttled)
+  // Atualiza arraste em grupo ou rotação X/Y/Z ao vivo (60–120 FPS)
   const updateLiveTransform = useCallback(
     (clientX: number, clientY: number, shiftKey: boolean) => {
       const live = liveTransformRef.current;
       if (!live) return;
+
+      const stepDx = clientX - live.lastClientX;
+      const stepDy = clientY - live.lastClientY;
+      live.lastClientX = clientX;
+      live.lastClientY = clientY;
 
       if (Math.hypot(clientX - live.startClientX, clientY - live.startClientY) >= 3) {
         live.moved = true;
@@ -1719,113 +2203,187 @@ export function PlateWebGLView({
         const rawDx = curPt.x - live.startWorldX;
         const rawDy = curPt.y - live.startWorldY;
         const step = shiftKey ? 1.0 : 0.25;
-        const maxRangeX = plateW * 1.25;
-        const maxRangeY = plateD * 1.25;
-        const clampedX = Math.max(-plateW * 0.25, Math.min(maxRangeX, live.origX + rawDx));
-        const clampedY = Math.max(-plateD * 0.25, Math.min(maxRangeY, live.origY + rawDy));
-
-        live.dxMm = Math.round((clampedX - live.origX) / step) * step;
-        live.dyMm = Math.round((clampedY - live.origY) / step) * step;
+        live.dxMm = Math.round(rawDx / step) * step;
+        live.dyMm = Math.round(rawDy / step) * step;
 
         const now = performance.now();
         if (now - lastCollisionCheckRef.current > 45) {
           lastCollisionCheckRef.current = now;
-          const previewPlaced = placed.map((p) =>
-            p.id === live.id ? { ...p, x: live.origX + live.dxMm, y: live.origY + live.dyMm } : p
-          );
+          const previewPlaced = placed.map((p) => {
+            const orig = live.origById.get(p.id);
+            if (!orig) return p;
+            return { ...p, x: orig.x + live.dxMm, y: orig.y + live.dyMm };
+          });
           liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin);
         }
       } else {
-        const curPt = clientToPlaneZ(clientX, clientY, 0.45);
-        if (!curPt) return;
+        const curAng = pointerAngleOnAxisPlane(
+          clientX,
+          clientY,
+          live.axis,
+          live.centerX,
+          live.centerY,
+          live.centerZ
+        );
+        if (curAng !== null && live.lastPointerAngleRad !== null) {
+          let diff = curAng - live.lastPointerAngleRad;
+          if (diff > Math.PI) diff -= Math.PI * 2;
+          if (diff < -Math.PI) diff += Math.PI * 2;
+          live.accumRad += diff;
+          live.lastPointerAngleRad = curAng;
+        } else {
+          // Fallback suave quando olhando o anel vertical de quina
+          live.accumRad += ((live.axis === "z" ? -stepDx : stepDy - stepDx * 0.4) * Math.PI) / 180;
+          live.lastPointerAngleRad = curAng;
+        }
 
-        const curAng = Math.atan2(curPt.y - live.centerY, curPt.x - live.centerX);
-        let diff = curAng - live.lastPointerAngleRad;
-        if (diff > Math.PI) diff -= Math.PI * 2;
-        if (diff < -Math.PI) diff += Math.PI * 2;
-        live.accumRad += diff;
-        live.lastPointerAngleRad = curAng;
+        const rawDeg =
+          live.axis === "z"
+            ? -(live.accumRad * 180) / Math.PI
+            : (live.accumRad * 180) / Math.PI;
+        live.deltaAngleDeg = snapAngleHalot(rawDeg, shiftKey);
 
-        const rawDeg = -(live.accumRad * 180) / Math.PI;
-        const snap = shiftKey ? 15 : 1;
-        live.deltaAngleDeg = Math.round(rawDeg / snap) * snap;
-
-        const now = performance.now();
-        if (now - lastCollisionCheckRef.current > 65) {
-          lastCollisionCheckRef.current = now;
-          const previewPlaced = placed.map((p) => {
-            if (p.id !== live.id) return p;
-            const baseGrid =
-              p.pix && p.pix.w > 0 && p.pix.h > 0
-                ? {
-                    w: p.pix.w,
-                    h: p.pix.h,
-                    cell: p.pix.cell,
-                    minX: 0,
-                    minY: 0,
-                    cells: new Uint8Array(p.pix.cells),
-                  }
-                : null;
-            const rotData = buildRotatedPlacedPixels(
-              baseGrid,
-              p.placedW,
-              p.placedD,
-              live.deltaAngleDeg,
-              p.pix?.cell || 0.5
-            );
-            return {
-              ...p,
-              x: Math.round((live.centerX - rotData.placedW / 2) * 10) / 10,
-              y: Math.round((live.centerY - rotData.placedD / 2) * 10) / 10,
-              placedW: rotData.placedW,
-              placedD: rotData.placedD,
-              pix: rotData.pix,
-            };
-          });
-          liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin);
+        if (live.axis === "z") {
+          const now = performance.now();
+          if (now - lastCollisionCheckRef.current > 65) {
+            lastCollisionCheckRef.current = now;
+            const rad = (live.deltaAngleDeg * Math.PI) / 180;
+            const c = Math.cos(rad);
+            const s = Math.sin(rad);
+            const previewPlaced = placed.map((p) => {
+              const orig = live.origById.get(p.id);
+              if (!orig) return p;
+              const baseGrid =
+                p.pix && p.pix.w > 0 && p.pix.h > 0
+                  ? {
+                      w: p.pix.w,
+                      h: p.pix.h,
+                      cell: p.pix.cell,
+                      minX: 0,
+                      minY: 0,
+                      cells: new Uint8Array(p.pix.cells),
+                    }
+                  : null;
+              const rotData = buildRotatedPlacedPixels(
+                baseGrid,
+                p.placedW,
+                p.placedD,
+                live.deltaAngleDeg,
+                p.pix?.cell || 0.5
+              );
+              const vx = orig.cx - live.centerX;
+              const vy = orig.cy - live.centerY;
+              const newCx = live.centerX + vx * c + vy * s;
+              const newCy = live.centerY - vx * s + vy * c;
+              return {
+                ...p,
+                x: Math.round((newCx - rotData.placedW / 2) * 10) / 10,
+                y: Math.round((newCy - rotData.placedD / 2) * 10) / 10,
+                placedW: rotData.placedW,
+                placedD: rotData.placedD,
+                pix: rotData.pix,
+              };
+            });
+            liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin);
+          }
         }
       }
 
       scheduleRender();
     },
-    [clientToPlaneZ, placed, plateW, plateD, gap, margin, scheduleRender]
+    [clientToPlaneZ, pointerAngleOnAxisPlane, placed, plateW, plateD, gap, margin, scheduleRender]
   );
 
-  // Finaliza arraste/rotação e grava no estado da mesa sem nenhum salto visual!
+  // Finaliza arraste / rotação 3D e grava no estado da mesa sem nenhum salto visual!
   const commitLiveTransform = useCallback(() => {
     const live = liveTransformRef.current;
     if (!live) return;
 
     liveTransformRef.current = null;
     liveCollisionRef.current = null;
-    setCursorKind("orbit");
+    setCursorKind("default");
 
     if (live.mode === "move") {
       if (live.moved && (Math.abs(live.dxMm) >= 0.1 || Math.abs(live.dyMm) >= 0.1)) {
-        const finalX = Math.round((live.origX + live.dxMm) * 10) / 10;
-        const finalY = Math.round((live.origY + live.dyMm) * 10) / 10;
-        onMovePiece(live.id, finalX, finalY);
+        const moves: Array<{ id: string; x: number; y: number }> = [];
+        live.origById.forEach((orig, id) => {
+          moves.push({
+            id,
+            x: Math.round((orig.x + live.dxMm) * 10) / 10,
+            y: Math.round((orig.y + live.dyMm) * 10) / 10,
+          });
+        });
+        onMovePieces(moves);
       } else {
-        scheduleRender();
+        // Clique seco sem arrastar em 1 peça dentro de seleção múltipla -> foca só nela
+        if (live.wasAlreadySelectedMulti) {
+          onSelectIds([live.primaryId]);
+        } else {
+          scheduleRender();
+        }
+      }
+      return;
+    }
+
+    // Modo rotação (Z horizontal ou X/Y vertical)
+    if (live.moved && Math.abs(live.deltaAngleDeg) >= 1) {
+      if (live.axis === "z") {
+        const rad = (live.deltaAngleDeg * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        const updates: Array<{ id: string; centerX: number; centerY: number; angle: number }> = [];
+        live.origById.forEach((orig, id) => {
+          const vx = orig.cx - live.centerX;
+          const vy = orig.cy - live.centerY;
+          const newCx = live.centerX + vx * c + vy * s;
+          const newCy = live.centerY - vx * s + vy * c;
+          const nextAngle = (((Math.round(orig.angle + live.deltaAngleDeg) % 360) + 360) % 360);
+          updates.push({ id, centerX: newCx, centerY: newCy, angle: nextAngle });
+        });
+        onRotatePiecesZ(updates);
+      } else {
+        const normDeg = (((Math.round(live.deltaAngleDeg) % 360) + 360) % 360);
+        if (normDeg !== 0) {
+          onTiltPieces3D(live.ids, live.axis, normDeg);
+        } else {
+          scheduleRender();
+        }
       }
     } else {
-      if (live.moved && Math.abs(live.deltaAngleDeg) >= 1) {
-        const finalAngle = (((Math.round(live.origAngleDeg + live.deltaAngleDeg) % 360) + 360) % 360);
-        onSetPieceAngle(live.id, finalAngle);
-      } else {
-        scheduleRender();
-      }
+      scheduleRender();
     }
-  }, [onMovePiece, onSetPieceAngle, scheduleRender]);
+  }, [onMovePieces, onRotatePiecesZ, onTiltPieces3D, onSelectIds, scheduleRender]);
 
-  // Handlers de ponteiro do Canvas 3D
+  // Atualiza caixa visual de seleção estilo área de trabalho Windows
+  const updateMarqueeDom = (m: MarqueeState | null) => {
+    const el = marqueeElRef.current;
+    if (!el) return;
+    if (!m || !m.moved) {
+      el.style.visibility = "hidden";
+      return;
+    }
+    const left = Math.min(m.startX, m.curX);
+    const top = Math.min(m.startY, m.curY);
+    const w = Math.abs(m.curX - m.startX);
+    const h = Math.abs(m.curY - m.startY);
+    el.style.visibility = "visible";
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+    el.style.width = `${w}px`;
+    el.style.height = `${h}px`;
+  };
+
+  // Controles exatos do Halot Box:
+  // - Botão DIREITO ("mirar"): gira a câmera 360° em qualquer lugar
+  // - Botão DO MEIO ou Shift + Direito: arrasta a câmera (pan)
+  // - Botão ESQUERDO ("atirar"): seleciona peça, move peça(s), gira nos 3 círculos (X/Y/Z) ou cria caixa de seleção no vazio!
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     camAnimRef.current = null;
 
-    // Botão do meio ou Shift + qualquer botão = Pan da câmera
-    if (e.button === 1 || e.shiftKey) {
+    // Botão do meio ou Shift + Direito = Pan
+    if (e.button === 1 || (e.button === 2 && e.shiftKey)) {
       camDragRef.current = {
         mode: "pan",
         pointerId: e.pointerId,
@@ -1840,8 +2398,8 @@ export function PlateWebGLView({
       return;
     }
 
-    // Botão direito em qualquer lugar (mesmo em cima dos modelos!) = Órbita 360° (padrão Halot Box / Chitubox!)
-    if (e.button === 2 || interactionMode === "camera" || e.altKey) {
+    // Botão DIREITO ("mirar") em qualquer lugar (mesmo em cima dos modelos!) = Girar câmera 360°
+    if (e.button === 2 || e.altKey) {
       camDragRef.current = {
         mode: "orbit",
         pointerId: e.pointerId,
@@ -1856,60 +2414,76 @@ export function PlateWebGLView({
       return;
     }
 
-    // Modo Editar 3D + Botão esquerdo:
-    // 1) Verifica se clicou diretamente sobre o anel ciano de rotação da peça selecionada
-    if (selectedId) {
-      const selPiece = placed.find((p) => p.id === selectedId);
-      if (selPiece) {
-        const wPt = clientToPlaneZ(e.clientX, e.clientY, 0.45);
-        if (wPt) {
-          const cx = selPiece.x + selPiece.placedW * 0.5;
-          const cy = selPiece.y + selPiece.placedD * 0.5;
-          const ringR = Math.hypot(selPiece.placedW, selPiece.placedD) * 0.5 + 4.5;
-          const dist = Math.hypot(wPt.x - cx, wPt.y - cy);
-          const ringTol = Math.max(4.0, 5.2 * cameraRef.current.distance);
-          if (Math.abs(dist - ringR) <= ringTol) {
-            if (beginPieceRotate(selPiece, e.pointerId, e.clientX, e.clientY)) {
-              canvas.setPointerCapture(e.pointerId);
-              return;
-            }
-          }
+    if (e.button !== 0) return;
+
+    // Botão ESQUERDO ("atirar"):
+    // 1) Verifica os 3 círculos de rotação (Vermelho X, Verde Y, Azul Z) da seleção atual
+    if (selectedIds.size > 0) {
+      const hitAxis = hitTestGizmoRings(e.clientX, e.clientY);
+      if (hitAxis) {
+        if (beginPieceRotateAxis(hitAxis, e.pointerId, e.clientX, e.clientY)) {
+          canvas.setPointerCapture(e.pointerId);
+          return;
         }
       }
     }
 
-    // 2) Picking exato por GPU em qualquer dente/modelo 3D -> Seleciona e arrasta na chapa!
+    // 2) Picking exato por GPU em qualquer dente/modelo 3D -> Seleciona e arrasta!
     const hitId = pickPieceAtClient(e.clientX, e.clientY);
     if (hitId) {
       const piece = placed.find((p) => p.id === hitId);
-      if (piece && beginPieceMove(piece, e.pointerId, e.clientX, e.clientY)) {
-        canvas.setPointerCapture(e.pointerId);
+      if (piece) {
+        if (beginPieceMove(piece, e.pointerId, e.clientX, e.clientY, e.shiftKey)) {
+          canvas.setPointerCapture(e.pointerId);
+        }
         return;
       }
     }
 
-    // 3) Espaço vazio -> Órbita 360° (e clique seco desseleciona)
-    camDragRef.current = {
-      mode: "orbit",
+    // 3) Espaço vazio + Botão ESQUERDO -> Caixa de seleção estilo área de trabalho Windows (Marquee)!
+    const rect = canvas.getBoundingClientRect();
+    const lx = e.clientX - rect.left;
+    const ly = e.clientY - rect.top;
+    marqueeRef.current = {
       pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      lastY: e.clientY,
+      startX: lx,
+      startY: ly,
+      curX: lx,
+      curY: ly,
       moved: false,
+      additive: e.shiftKey,
+      prevIds: Array.from(selectedIds),
+      liveHitIds: new Set<string>(),
     };
     canvas.setPointerCapture(e.pointerId);
-    setCursorKind("dragging");
+    updateMarqueeDom(marqueeRef.current);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    // 1. Arraste/rotação ativa de modelo 3D
+    const canvas = canvasRef.current;
+
+    // 1. Arraste ou giro 3D ativo
     if (liveTransformRef.current) {
       updateLiveTransform(e.clientX, e.clientY, e.shiftKey);
       return;
     }
 
-    // 2. Órbita / pan ativo da câmera
+    // 2. Caixa de seleção estilo Windows ativa
+    const mq = marqueeRef.current;
+    if (mq && canvas) {
+      const rect = canvas.getBoundingClientRect();
+      mq.curX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      mq.curY = Math.max(0, Math.min(rect.height, e.clientY - rect.top));
+      if (Math.hypot(mq.curX - mq.startX, mq.curY - mq.startY) >= 5) {
+        mq.moved = true;
+        mq.liveHitIds = computePiecesInMarquee(mq.startX, mq.startY, mq.curX, mq.curY);
+      }
+      updateMarqueeDom(mq);
+      scheduleRender();
+      return;
+    }
+
+    // 3. Órbita / pan ativo da câmera (botão direito / meio)
     const d = camDragRef.current;
     if (d) {
       const dx = e.clientX - d.lastX;
@@ -1923,41 +2497,35 @@ export function PlateWebGLView({
       const cam = cameraRef.current;
       if (d.mode === "orbit") {
         cam.azimuth -= dx * 0.0085;
-        cam.elevation = Math.max(0.06, Math.min(Math.PI / 2 - 0.02, cam.elevation + dy * 0.0085));
+        cam.elevation = Math.max(0.05, Math.min(Math.PI / 2 - 0.02, cam.elevation + dy * 0.0085));
       } else {
         const panSpeed = 0.35 * cam.distance;
         const cosA = Math.cos(cam.azimuth);
         const sinA = Math.sin(cam.azimuth);
-        cam.panX = Math.max(-plateW, Math.min(plateW, cam.panX + (-dx * cosA - dy * sinA) * panSpeed));
-        cam.panY = Math.max(-plateD, Math.min(plateD, cam.panY + (-dx * sinA + dy * cosA) * panSpeed));
+        cam.panX = Math.max(-plateW * 1.4, Math.min(plateW * 1.4, cam.panX + (-dx * cosA - dy * sinA) * panSpeed));
+        cam.panY = Math.max(-plateD * 1.4, Math.min(plateD * 1.4, cam.panY + (-dx * sinA + dy * cosA) * panSpeed));
       }
       scheduleRender();
       return;
     }
 
-    // 3. Feedback de cursor ao passar o mouse (zero stall de GPU!)
-    if (interactionMode !== "edit") {
-      if (cursorKind !== "orbit") setCursorKind("orbit");
-      return;
+    // 4. Hover suave nos 3 círculos de rotação (brilha instantaneamente o círculo sob o mouse!)
+    if (selectedIds.size > 0) {
+      const hitAxis = hitTestGizmoRings(e.clientX, e.clientY);
+      if (hitAxis !== hoveredAxisRef.current) {
+        hoveredAxisRef.current = hitAxis;
+        scheduleRender();
+      }
+      if (hitAxis) {
+        if (cursorKind !== "rotate") setCursorKind("rotate");
+        return;
+      }
+    } else if (hoveredAxisRef.current !== null) {
+      hoveredAxisRef.current = null;
     }
 
     const wPt = clientToPlaneZ(e.clientX, e.clientY, 0.45);
     if (!wPt) return;
-
-    if (selectedId) {
-      const sel = placed.find((p) => p.id === selectedId);
-      if (sel) {
-        const cx = sel.x + sel.placedW * 0.5;
-        const cy = sel.y + sel.placedD * 0.5;
-        const ringR = Math.hypot(sel.placedW, sel.placedD) * 0.5 + 4.5;
-        const ringTol = Math.max(4.0, 5.2 * cameraRef.current.distance);
-        if (Math.abs(Math.hypot(wPt.x - cx, wPt.y - cy) - ringR) <= ringTol) {
-          if (cursorKind !== "rotate") setCursorKind("rotate");
-          return;
-        }
-      }
-    }
-
     const wMid = clientToPlaneZ(e.clientX, e.clientY, 8) || wPt;
     let overPiece = false;
     for (let i = placed.length - 1; i >= 0; i--) {
@@ -1970,7 +2538,7 @@ export function PlateWebGLView({
         break;
       }
     }
-    const nextCursor = overPiece ? "move" : "orbit";
+    const nextCursor = overPiece ? "move" : "default";
     if (cursorKind !== nextCursor) setCursorKind(nextCursor);
   };
 
@@ -1986,44 +2554,25 @@ export function PlateWebGLView({
       return;
     }
 
-    const d = camDragRef.current;
-    camDragRef.current = null;
-    setCursorKind("orbit");
-    if (d && !d.moved && e.button === 0) {
-      if (interactionMode === "camera") {
-        const hitId = pickPieceAtClient(e.clientX, e.clientY);
-        onSelect(hitId);
-      } else {
-        onSelect(null);
+    const mq = marqueeRef.current;
+    if (mq) {
+      marqueeRef.current = null;
+      updateMarqueeDom(null);
+      if (mq.moved) {
+        const finalSet = new Set<string>(mq.additive ? mq.prevIds : []);
+        mq.liveHitIds.forEach((id) => finalSet.add(id));
+        onSelectIds(Array.from(finalSet));
+      } else if (!mq.additive) {
+        onSelectIds([]);
       }
+      scheduleRender();
+      return;
     }
-  };
 
-  // Handlers dedicados da alça circular ↻ de rotação 360°
-  const handleKnobPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (!selectedId) return;
-    const sel = placed.find((p) => p.id === selectedId);
-    if (!sel) return;
-    if (beginPieceRotate(sel, e.pointerId, e.clientX, e.clientY)) {
-      e.currentTarget.setPointerCapture(e.pointerId);
+    if (camDragRef.current) {
+      camDragRef.current = null;
+      setCursorKind("default");
     }
-  };
-
-  const handleKnobPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (!liveTransformRef.current) return;
-    e.stopPropagation();
-    updateLiveTransform(e.clientX, e.clientY, e.shiftKey);
-  };
-
-  const handleKnobPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      //
-    }
-    commitLiveTransform();
   };
 
   // Handlers de arraste direto pela pílula de nome do paciente em 3D!
@@ -2031,14 +2580,32 @@ export function PlateWebGLView({
     e: React.PointerEvent<HTMLButtonElement>,
     pieceId: string
   ) => {
-    e.stopPropagation();
-    if (interactionMode !== "edit" || e.button !== 0) {
-      onSelect(pieceId);
+    // Botão direito ("mirar") ou meio em cima do nome ainda gira/arrasta a câmera normalmente!
+    if (e.button === 1 || e.button === 2 || e.altKey) {
+      e.stopPropagation();
+      camAnimRef.current = null;
+      camDragRef.current = {
+        mode: e.button === 1 || (e.button === 2 && e.shiftKey) ? "pan" : "orbit",
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        moved: false,
+      };
+      try {
+        canvasRef.current?.setPointerCapture(e.pointerId);
+      } catch {
+        //
+      }
+      setCursorKind("dragging");
       return;
     }
+    if (e.button !== 0) return;
+    e.stopPropagation();
     const piece = placed.find((p) => p.id === pieceId);
     if (!piece) return;
-    if (beginPieceMove(piece, e.pointerId, e.clientX, e.clientY)) {
+    if (beginPieceMove(piece, e.pointerId, e.clientX, e.clientY, e.shiftKey)) {
       e.currentTarget.setPointerCapture(e.pointerId);
     }
   };
@@ -2088,11 +2655,13 @@ export function PlateWebGLView({
   const adjustZoom = (factor: number) => {
     camAnimRef.current = null;
     cameraRef.current.distance = Math.max(
-      0.26,
-      Math.min(2.6, +(cameraRef.current.distance * factor).toFixed(4))
+      0.22,
+      Math.min(3.0, +(cameraRef.current.distance * factor).toFixed(4))
     );
     scheduleRender();
   };
+
+  const allSelected = placed.length > 0 && selectedIds.size === placed.length;
 
   if (webglError) {
     return (
@@ -2108,11 +2677,15 @@ export function PlateWebGLView({
       : cursorKind === "move"
       ? "cursor-move"
       : cursorKind === "rotate"
-      ? "cursor-crosshair"
-      : "cursor-grab";
+      ? "cursor-grab"
+      : "cursor-default";
 
   return (
-    <div className="relative w-full h-[460px] sm:h-[520px] overflow-hidden select-none bg-[#1b1f27]">
+    <div
+      ref={containerRef}
+      className="relative w-full h-[460px] sm:h-[520px] overflow-hidden select-none bg-[#1b1f27]"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       <canvas
         ref={canvasRef}
         onPointerDown={handlePointerDown}
@@ -2123,7 +2696,14 @@ export function PlateWebGLView({
         style={{ touchAction: "none" }}
         className={`w-full h-full block ${canvasCursorClass}`}
         role="img"
-        aria-label="Editor e prévia 3D WebGL em resolução completa dos modelos odontológicos na mesa"
+        aria-label="Prévia 3D interativa estilo Halot Box"
+      />
+
+      {/* Caixa de seleção estilo área de trabalho Windows (arrastar botão esquerdo no vazio) */}
+      <div
+        ref={marqueeElRef}
+        style={{ visibility: "hidden", left: 0, top: 0, width: 0, height: 0 }}
+        className="pointer-events-none absolute z-30 border border-cyan-400 bg-cyan-400/15 rounded-[2px]"
       />
 
       {/* Etiqueta FRENTE projetada na borda Y=0 da chapa 3D */}
@@ -2135,29 +2715,14 @@ export function PlateWebGLView({
         FRENTE
       </div>
 
-      {/* Alça interativa flutuante ↻ de rotação 360° no anel 3D da peça selecionada */}
-      <button
-        ref={rotateKnobElRef}
-        type="button"
-        onPointerDown={handleKnobPointerDown}
-        onPointerMove={handleKnobPointerMove}
-        onPointerUp={handleKnobPointerUp}
-        onPointerCancel={handleKnobPointerUp}
-        style={{ left: 0, top: 0, touchAction: "none" }}
-        title="Arraste para girar 360° em tempo real (segure Shift para travar de 15° em 15°)"
-        className="invisible absolute z-20 w-7 h-7 rounded-full bg-slate-950/95 border-2 border-cyan-400 text-cyan-200 hover:bg-cyan-500 hover:text-slate-950 shadow-[0_0_16px_rgba(34,211,238,0.55)] flex items-center justify-center cursor-grab active:cursor-grabbing transition-colors"
-      >
-        <RotateCw className="w-3.5 h-3.5" />
-      </button>
-
-      {/* HUD ao vivo (coordenada X/Y ou ângulo em graus enquanto move/gira em 3D!) */}
+      {/* HUD ao vivo (X/Y/Z em graus ou Δ mm enquanto move/gira em 3D) */}
       <div
         ref={liveHudElRef}
         style={{ left: 0, top: 0 }}
         className="invisible pointer-events-none absolute z-20 px-2.5 py-1 rounded-lg border text-[11px] font-mono font-bold text-white shadow-xl whitespace-nowrap"
       />
 
-      {/* Etiquetas flutuantes com NOME REAL DO PACIENTE (clicar seleciona · arrastar move!) */}
+      {/* Etiquetas flutuantes com nome do paciente */}
       {showLabels &&
         labelDescriptors.map((lb) => (
           <button
@@ -2177,9 +2742,7 @@ export function PlateWebGLView({
               touchAction: "none",
               borderColor: lb.hasError ? "#fda4af" : lb.selected ? "#ffffff" : lb.color,
             }}
-            className={`invisible absolute z-10 flex px-2 py-0.5 rounded-full text-[10px] font-bold text-white border shadow-lg whitespace-nowrap items-center gap-1 hover:brightness-110 ${
-              interactionMode === "edit" ? "cursor-move" : "cursor-pointer"
-            } ${
+            className={`invisible absolute z-10 flex px-2 py-0.5 rounded-full text-[10px] font-bold text-white border shadow-lg whitespace-nowrap items-center gap-1 hover:brightness-110 cursor-move ${
               lb.hasError
                 ? "bg-rose-950/90"
                 : lb.selected
@@ -2194,34 +2757,21 @@ export function PlateWebGLView({
 
       {/* Barra compacta de controles 3D */}
       <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10 flex-wrap justify-end">
-        <div className="flex items-center gap-0.5 bg-slate-950/90 backdrop-blur-md border border-slate-800 p-0.5 rounded-lg shadow-lg text-[10px]">
+        {placed.length > 0 && (
           <button
             type="button"
-            onClick={() => setInteractionMode("edit")}
-            className={`flex items-center gap-1 px-2 py-1 rounded font-bold transition ${
-              interactionMode === "edit"
-                ? "bg-cyan-500/25 text-cyan-200 border border-cyan-500/40"
-                : "text-slate-400 hover:text-white"
+            onClick={() => onSelectIds(allSelected ? [] : placed.map((p) => p.id))}
+            className={`flex items-center gap-1 backdrop-blur-md border px-2.5 py-1.5 rounded-lg shadow-lg text-[10px] font-bold transition ${
+              allSelected
+                ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                : "bg-slate-950/85 border-slate-800 text-slate-300 hover:text-white hover:bg-slate-800"
             }`}
-            title="Mover e girar modelos"
+            title="Selecionar todos os modelos da mesa (Ctrl+A)"
           >
-            <Move className="w-3 h-3" />
-            Mover
+            <CheckSquare className="w-3.5 h-3.5" />
+            Tudo
           </button>
-          <button
-            type="button"
-            onClick={() => setInteractionMode("camera")}
-            className={`flex items-center gap-1 px-2 py-1 rounded font-bold transition ${
-              interactionMode === "camera"
-                ? "bg-cyan-500/25 text-cyan-200 border border-cyan-500/40"
-                : "text-slate-400 hover:text-white"
-            }`}
-            title="Girar câmera 3D"
-          >
-            <Compass className="w-3 h-3" />
-            Câmera
-          </button>
-        </div>
+        )}
 
         <div className="flex items-center gap-0.5 bg-slate-950/85 backdrop-blur-md border border-slate-800 p-1 rounded-lg shadow-lg text-[10px]">
           {[

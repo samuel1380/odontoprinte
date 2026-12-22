@@ -12,7 +12,6 @@ import {
   Unlock,
   RotateCcw,
   RotateCw,
-  Move,
   AlertTriangle,
   X,
   Trash2,
@@ -63,6 +62,7 @@ function drawRoundedPill(
 
 interface PieceSpriteEntry {
   key: string;
+  pixRef: PlacedItem["pix"];
   canvas: HTMLCanvasElement;
   /** Centro de massa da silhueta relativo ao canto (0,0) da peça em mm */
   relCenterXMm: number;
@@ -82,6 +82,9 @@ interface BadgeHitBox {
 interface LiveInteraction {
   mode: "move" | "rotate";
   id: string;
+  moveIdSet: Set<string>;
+  origById: Map<string, { x: number; y: number }>;
+  wasAlreadySelectedMulti: boolean;
   pointerId: number;
   /** Offset atual de arraste em mm */
   dxMm: number;
@@ -111,15 +114,18 @@ export interface PlateCanvasProps {
   /** Rótulo completo para a barra flutuante (ex.: "TELMA ALVES DE MORAES") */
   fullLabelById: Map<string, string>;
   lockedIds: Set<string>;
-  selectedId: string | null;
+  selectedIds: Set<string>;
   collisions: CollisionReport;
   maxModelZ: number;
-  onSelect: (id: string | null) => void;
-  onMovePiece: (id: string, x: number, y: number) => void;
+  onSelectIds: (ids: string[]) => void;
+  onMovePieces: (moves: Array<{ id: string; x: number; y: number }>) => void;
   onRotatePiece: (id: string, deltaDeg: number) => void;
-  onSetPieceAngle: (id: string, angleDeg: number) => void;
-  onToggleLock: (id: string) => void;
-  onRemovePiece: (id: string) => void;
+  onRotatePiecesZ: (
+    updates: Array<{ id: string; centerX: number; centerY: number; angle: number }>
+  ) => void;
+  onTiltPieces3D: (ids: string[], axis: "x" | "y", angleDeg: number) => void;
+  onToggleLockIds: (ids: string[]) => void;
+  onRemovePieces: (ids: string[]) => void;
 }
 
 export function PlateCanvas({
@@ -133,15 +139,16 @@ export function PlateCanvas({
   displayLabelById,
   fullLabelById,
   lockedIds,
-  selectedId,
+  selectedIds,
   collisions,
   maxModelZ,
-  onSelect,
-  onMovePiece,
+  onSelectIds,
+  onMovePieces,
   onRotatePiece,
-  onSetPieceAngle,
-  onToggleLock,
-  onRemovePiece,
+  onRotatePiecesZ,
+  onTiltPieces3D,
+  onToggleLockIds,
+  onRemovePieces,
 }: PlateCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -170,28 +177,74 @@ export function PlateCanvas({
     canvasH: 540,
   });
 
-  // Atalhos de teclado quando uma peça está selecionada (mover, girar, travar, apagar!)
+  // Gira 1 ou vários modelos selecionados juntos no eixo Z (plano da chapa)
+  const rotateSelectedZ = useCallback(
+    (deltaDeg: number) => {
+      const sel = placed.filter((p) => selectedIds.has(p.id));
+      if (sel.length === 0) return;
+      if (sel.length === 1) {
+        onRotatePiece(sel[0].id, deltaDeg);
+        return;
+      }
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of sel) {
+        if (p.x < minX) minX = p.x;
+        if (p.x + p.placedW > maxX) maxX = p.x + p.placedW;
+        if (p.y < minY) minY = p.y;
+        if (p.y + p.placedD > maxY) maxY = p.y + p.placedD;
+      }
+      const gCx = (minX + maxX) / 2;
+      const gCy = (minY + maxY) / 2;
+      const rad = (deltaDeg * Math.PI) / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const updates = sel.map((p) => {
+        const cx = p.x + p.placedW / 2;
+        const cy = p.y + p.placedD / 2;
+        const vx = cx - gCx;
+        const vy = cy - gCy;
+        return {
+          id: p.id,
+          centerX: gCx + vx * c + vy * s,
+          centerY: gCy - vx * s + vy * c,
+          angle: (((Math.round(p.angle + deltaDeg) % 360) + 360) % 360),
+        };
+      });
+      onRotatePiecesZ(updates);
+    },
+    [placed, selectedIds, onRotatePiece, onRotatePiecesZ]
+  );
+
+  // Atalhos de teclado: Ctrl+A seleciona todos; com seleção ativa: mover, girar, travar, apagar
   useEffect(() => {
-    if (!selectedId) return;
-    const target = placed.find((p) => p.id === selectedId);
-    if (!target) return;
+    if (placed.length === 0) return;
+    const selList = placed.filter((p) => selectedIds.has(p.id));
+    const selIds = selList.map((p) => p.id);
 
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        onSelectIds(placed.map((p) => p.id));
+        return;
+      }
+
+      if (selList.length === 0) return;
+
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
-        onRemovePiece(selectedId);
+        onRemovePieces(selIds);
         return;
       }
       if (e.key === "Escape") {
-        onSelect(null);
+        onSelectIds([]);
         return;
       }
       if (e.key === "l" || e.key === "L") {
         e.preventDefault();
-        onToggleLock(selectedId);
+        onToggleLockIds(selIds);
         return;
       }
 
@@ -200,33 +253,50 @@ export function PlateCanvas({
 
       if (e.key === "ArrowLeft") {
         e.preventDefault();
-        onMovePiece(selectedId, Math.round((target.x - stepMm) * 10) / 10, target.y);
+        onMovePieces(
+          selList.map((t) => ({ id: t.id, x: Math.round((t.x - stepMm) * 10) / 10, y: t.y }))
+        );
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
-        onMovePiece(selectedId, Math.round((target.x + stepMm) * 10) / 10, target.y);
+        onMovePieces(
+          selList.map((t) => ({ id: t.id, x: Math.round((t.x + stepMm) * 10) / 10, y: t.y }))
+        );
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         const dy = viewMode === "3d" ? stepMm : -stepMm;
-        onMovePiece(selectedId, target.x, Math.round((target.y + dy) * 10) / 10);
+        onMovePieces(
+          selList.map((t) => ({ id: t.id, x: t.x, y: Math.round((t.y + dy) * 10) / 10 }))
+        );
       } else if (e.key === "ArrowDown") {
         e.preventDefault();
         const dy = viewMode === "3d" ? -stepMm : stepMm;
-        onMovePiece(selectedId, target.x, Math.round((target.y + dy) * 10) / 10);
+        onMovePieces(
+          selList.map((t) => ({ id: t.id, x: t.x, y: Math.round((t.y + dy) * 10) / 10 }))
+        );
       } else if (e.key === "q" || e.key === "Q" || e.key === "[") {
         e.preventDefault();
-        onRotatePiece(selectedId, -rotStep);
+        rotateSelectedZ(-rotStep);
       } else if (e.key === "e" || e.key === "E" || e.key === "]") {
         e.preventDefault();
-        onRotatePiece(selectedId, rotStep);
+        rotateSelectedZ(rotStep);
       } else if (e.key === "r" || e.key === "R") {
         e.preventDefault();
-        onRotatePiece(selectedId, 90);
+        rotateSelectedZ(90);
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedId, placed, viewMode, onMovePiece, onRotatePiece, onToggleLock, onRemovePiece, onSelect]);
+  }, [
+    selectedIds,
+    placed,
+    viewMode,
+    onMovePieces,
+    rotateSelectedZ,
+    onToggleLockIds,
+    onRemovePieces,
+    onSelectIds,
+  ]);
 
   // Constrói/recupera o sprite pré-renderizado de uma peça (zero loop de pixel durante arraste!)
   const getOrBuildSprite = useCallback(
@@ -241,7 +311,7 @@ export function PlateCanvas({
     ): PieceSpriteEntry => {
       const key = `${p.id}|${p.angle}|${p.placedW}|${p.placedD}|${scale.toFixed(3)}|${dpr}|${colorHex}|${isSelected ? 1 : 0}|${isHovered ? 1 : 0}|${hasError ? 1 : 0}`;
       const existing = spriteCacheRef.current.get(p.id);
-      if (existing && existing.key === key) return existing;
+      if (existing && existing.key === key && existing.pixRef === p.pix) return existing;
 
       const padPx = 4;
       const widthPx = Math.max(4, Math.ceil(p.placedW * scale) + padPx * 2);
@@ -329,6 +399,7 @@ export function PlateCanvas({
 
       const entry: PieceSpriteEntry = {
         key,
+        pixRef: p.pix,
         canvas: off,
         relCenterXMm: cnt > 0 ? sumX / cnt : p.placedW / 2,
         relCenterYMm: cnt > 0 ? sumY / cnt : p.placedD / 2,
@@ -464,14 +535,15 @@ export function PlateCanvas({
 
     ctx.drawImage(bgCacheRef.current.canvas, 0, 0, logicalW, logicalH);
 
-    // 2. Desenha sprites pré-renderizados (peça selecionada/arrastada desenhada por último no topo!)
+    // 2. Desenha sprites pré-renderizados (peças selecionadas/arrastadas desenhadas por último no topo!)
     const live = liveRef.current;
     const effCol = liveCollisionRef.current || collisions;
+    const singleSelectedId = selectedIds.size === 1 ? Array.from(selectedIds)[0] : null;
     const renderOrder = placed
       .map((p, idx) => ({ p, idx }))
       .sort((a, b) => {
-        const aTop = a.p.id === selectedId || a.p.id === live?.id ? 1 : 0;
-        const bTop = b.p.id === selectedId || b.p.id === live?.id ? 1 : 0;
+        const aTop = selectedIds.has(a.p.id) || live?.moveIdSet.has(a.p.id) ? 1 : 0;
+        const bTop = selectedIds.has(b.p.id) || live?.moveIdSet.has(b.p.id) ? 1 : 0;
         return aTop - bTop || a.idx - b.idx;
       });
 
@@ -480,18 +552,21 @@ export function PlateCanvas({
     const padPx = 4;
 
     for (const { p, idx } of renderOrder) {
-      const isSelected = p.id === selectedId;
+      const isSelected = selectedIds.has(p.id);
       const isHovered = p.id === hoveredId;
       const isColliding = effCol.collidingIds.has(p.id);
       const isOob = effCol.outOfBoundsIds.has(p.id);
       const isLocked = lockedIds.has(p.id);
       const hasError = isColliding || isOob;
-      const isLivePiece = live && live.id === p.id;
+      const isLivePiece = Boolean(
+        live && (live.mode === "move" ? live.moveIdSet.has(p.id) : live.id === p.id)
+      );
+      const isLivePrimary = Boolean(live && live.id === p.id);
 
-      const curX = isLivePiece && live.mode === "move" ? p.x + live.dxMm : p.x;
-      const curY = isLivePiece && live.mode === "move" ? p.y + live.dyMm : p.y;
+      const curX = isLivePiece && live?.mode === "move" ? p.x + live.dxMm : p.x;
+      const curY = isLivePiece && live?.mode === "move" ? p.y + live.dyMm : p.y;
       const liveDeltaRad =
-        isLivePiece && live.mode === "rotate" ? (live.deltaAngleDeg * Math.PI) / 180 : 0;
+        isLivePrimary && live?.mode === "rotate" ? (live.deltaAngleDeg * Math.PI) / 180 : 0;
 
       const baseColor = hasError ? "#fb7185" : PLATE_COLORS[idx % PLATE_COLORS.length];
       const sprite = getOrBuildSprite(p, scale, dpr, baseColor, isSelected, isHovered, hasError);
@@ -536,7 +611,7 @@ export function PlateCanvas({
         ctx.setLineDash([]);
 
         // Guias sutis de alinhamento durante o arraste
-        if (isLivePiece && live.mode === "move") {
+        if (isLivePrimary && live?.mode === "move") {
           ctx.strokeStyle = "rgba(34, 211, 238, 0.25)";
           ctx.lineWidth = 1;
           ctx.setLineDash([3, 3]);
@@ -549,37 +624,39 @@ export function PlateCanvas({
           ctx.setLineDash([]);
         }
 
-        // Alça circular de rotação 360° acima (ou abaixo se estiver rente ao topo)
-        const handleDist = 20;
-        const aboveY = boxY - handleDist;
-        const belowY = boxY + boxH + handleDist;
-        const handleX = boxX + boxW / 2;
-        const handleY = aboveY >= 16 ? aboveY : Math.min(logicalH - 16, belowY);
-        const stemStartY = aboveY >= 16 ? boxY : boxY + boxH;
+        // Alça circular de rotação 360° (quando 1 peça está selecionada)
+        if (singleSelectedId === p.id) {
+          const handleDist = 20;
+          const aboveY = boxY - handleDist;
+          const belowY = boxY + boxH + handleDist;
+          const handleX = boxX + boxW / 2;
+          const handleY = aboveY >= 16 ? aboveY : Math.min(logicalH - 16, belowY);
+          const stemStartY = aboveY >= 16 ? boxY : boxY + boxH;
 
-        ctx.strokeStyle = hasError ? "#fb7185" : "#22d3ee";
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.moveTo(handleX, stemStartY);
-        ctx.lineTo(handleX, handleY);
-        ctx.stroke();
+          ctx.strokeStyle = hasError ? "#fb7185" : "#22d3ee";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(handleX, stemStartY);
+          ctx.lineTo(handleX, handleY);
+          ctx.stroke();
 
-        ctx.fillStyle = "#0b1220";
-        ctx.beginPath();
-        ctx.arc(handleX, handleY, 9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = hasError ? "#fda4af" : "#22d3ee";
-        ctx.lineWidth = 2;
-        ctx.stroke();
+          ctx.fillStyle = "#0b1220";
+          ctx.beginPath();
+          ctx.arc(handleX, handleY, 9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = hasError ? "#fda4af" : "#22d3ee";
+          ctx.lineWidth = 2;
+          ctx.stroke();
 
-        // Ícone de seta circular dentro da alça
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.4;
-        ctx.beginPath();
-        ctx.arc(handleX, handleY, 4.2, -Math.PI * 0.75, Math.PI * 0.65);
-        ctx.stroke();
+          // Ícone de seta circular dentro da alça
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(handleX, handleY, 4.2, -Math.PI * 0.75, Math.PI * 0.65);
+          ctx.stroke();
 
-        rotateHandleRef.current = { x: handleX, y: handleY, r: 13, id: p.id };
+          rotateHandleRef.current = { x: handleX, y: handleY, r: 13, id: p.id };
+        }
         ctx.restore();
       }
 
@@ -627,10 +704,12 @@ export function PlateCanvas({
       newBadgeBoxes.push({ id: p.id, x: pillX, y: pillY, w: pillW, h: pillH });
 
       // HUD ao vivo durante arraste ou giro (mostra coordenada ou grau em tempo real!)
-      if (isLivePiece) {
+      if (isLivePrimary && live) {
         const hudText =
           live.mode === "rotate"
             ? `${(((Math.round(live.origAngleDeg + live.deltaAngleDeg) % 360) + 360) % 360)}°`
+            : live.moveIdSet.size > 1
+            ? `${live.moveIdSet.size} peças · Δ ${(Math.round(live.dxMm * 10) / 10).toFixed(1)}, ${(Math.round(live.dyMm * 10) / 10).toFixed(1)} mm`
             : `x=${(Math.round(curX * 10) / 10).toFixed(1)} · y=${(Math.round(curY * 10) / 10).toFixed(1)} mm`;
         ctx.save();
         ctx.font = "bold 10px monospace";
@@ -653,7 +732,7 @@ export function PlateCanvas({
     }
 
     badgeBoxesRef.current = newBadgeBoxes;
-  }, [plateW, plateD, margin, placed, displayLabelById, lockedIds, selectedId, hoveredId, collisions, getOrBuildSprite]);
+  }, [plateW, plateD, margin, placed, displayLabelById, lockedIds, selectedIds, hoveredId, collisions, getOrBuildSprite]);
 
   const schedule2DRedraw = useCallback(() => {
     if (rafIdRef.current !== null) return;
@@ -708,7 +787,9 @@ export function PlateCanvas({
     }
 
     // 3. Clique nos pixels da silhueta (tolerância generosa de ±3 células / ~1,5 mm para agarrar fácil!)
-    const hitOrder = [...placed].sort((a, b) => (a.id === selectedId ? 1 : 0) - (b.id === selectedId ? 1 : 0));
+    const hitOrder = [...placed].sort(
+      (a, b) => (selectedIds.has(a.id) ? 1 : 0) - (selectedIds.has(b.id) ? 1 : 0)
+    );
     for (let i = hitOrder.length - 1; i >= 0; i--) {
       const p = hitOrder[i];
       if (mmX < p.x - 2 || mmX > p.x + p.placedW + 2 || mmY < p.y - 2 || mmY > p.y + p.placedD + 2) {
@@ -735,16 +816,18 @@ export function PlateCanvas({
     }
 
     // 4. Se uma peça JÁ está selecionada e o usuário arrasta dentro da caixa tracejada dela, arrasta ela!
-    if (selectedId) {
-      const sel = placed.find((p) => p.id === selectedId);
-      if (
-        sel &&
-        mmX >= sel.x &&
-        mmX <= sel.x + sel.placedW &&
-        mmY >= sel.y &&
-        mmY <= sel.y + sel.placedD
-      ) {
-        return { kind: "piece", id: sel.id };
+    if (selectedIds.size > 0) {
+      for (let i = placed.length - 1; i >= 0; i--) {
+        const sel = placed[i];
+        if (!selectedIds.has(sel.id)) continue;
+        if (
+          mmX >= sel.x &&
+          mmX <= sel.x + sel.placedW &&
+          mmY >= sel.y &&
+          mmY <= sel.y + sel.placedD
+        ) {
+          return { kind: "piece", id: sel.id };
+        }
       }
     }
 
@@ -761,7 +844,7 @@ export function PlateCanvas({
     const hit = hitTest2D(pt.lx, pt.ly, pt.mmX, pt.mmY);
 
     if (!hit) {
-      onSelect(null);
+      onSelectIds([]);
       liveRef.current = null;
       liveCollisionRef.current = null;
       setCursorStyle("default");
@@ -771,16 +854,18 @@ export function PlateCanvas({
     const piece = placed.find((p) => p.id === hit.id);
     if (!piece) return;
 
-    onSelect(piece.id);
-    canvas.setPointerCapture(e.pointerId);
-
     if (hit.kind === "rotate") {
+      onSelectIds([piece.id]);
+      canvas.setPointerCapture(e.pointerId);
       const centerMmX = piece.x + piece.placedW / 2;
       const centerMmY = piece.y + piece.placedD / 2;
       const startPointerAngleRad = Math.atan2(pt.mmY - centerMmY, pt.mmX - centerMmX);
       liveRef.current = {
         mode: "rotate",
         id: piece.id,
+        moveIdSet: new Set([piece.id]),
+        origById: new Map([[piece.id, { x: piece.x, y: piece.y }]]),
+        wasAlreadySelectedMulti: false,
         pointerId: e.pointerId,
         dxMm: 0,
         dyMm: 0,
@@ -796,9 +881,37 @@ export function PlateCanvas({
       };
       setCursorStyle("rotate");
     } else {
+      if (e.shiftKey) {
+        const next = new Set(selectedIds);
+        if (next.has(piece.id)) {
+          next.delete(piece.id);
+          onSelectIds(Array.from(next));
+          return;
+        }
+        next.add(piece.id);
+        onSelectIds(Array.from(next));
+        return;
+      }
+
+      const alreadyInMulti = selectedIds.has(piece.id) && selectedIds.size > 1;
+      const activeIds = alreadyInMulti ? Array.from(selectedIds) : [piece.id];
+      if (!alreadyInMulti) {
+        onSelectIds([piece.id]);
+      }
+
+      const origById = new Map<string, { x: number; y: number }>();
+      for (const id of activeIds) {
+        const p = placed.find((it) => it.id === id);
+        if (p) origById.set(id, { x: p.x, y: p.y });
+      }
+
+      canvas.setPointerCapture(e.pointerId);
       liveRef.current = {
         mode: "move",
         id: piece.id,
+        moveIdSet: new Set(origById.keys()),
+        origById,
+        wasAlreadySelectedMulti: alreadyInMulti,
         pointerId: e.pointerId,
         dxMm: 0,
         dyMm: 0,
@@ -834,9 +947,10 @@ export function PlateCanvas({
         const now = performance.now();
         if (now - lastCollisionCheckRef.current > 45) {
           lastCollisionCheckRef.current = now;
-          const previewPlaced = placed.map((p) =>
-            p.id === live.id ? { ...p, x: live.origX + live.dxMm, y: live.origY + live.dyMm } : p
-          );
+          const previewPlaced = placed.map((p) => {
+            const o = live.origById.get(p.id);
+            return o ? { ...p, x: o.x + live.dxMm, y: o.y + live.dyMm } : p;
+          });
           liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin);
         }
       } else {
@@ -881,16 +995,31 @@ export function PlateCanvas({
 
     if (live.mode === "move") {
       if (Math.abs(live.dxMm) >= 0.1 || Math.abs(live.dyMm) >= 0.1) {
-        const finalX = Math.round((live.origX + live.dxMm) * 10) / 10;
-        const finalY = Math.round((live.origY + live.dyMm) * 10) / 10;
-        onMovePiece(live.id, finalX, finalY);
+        const moves: Array<{ id: string; x: number; y: number }> = [];
+        live.origById.forEach((orig, id) => {
+          moves.push({
+            id,
+            x: Math.round((orig.x + live.dxMm) * 10) / 10,
+            y: Math.round((orig.y + live.dyMm) * 10) / 10,
+          });
+        });
+        onMovePieces(moves);
+      } else if (live.wasAlreadySelectedMulti) {
+        onSelectIds([live.id]);
       } else {
         schedule2DRedraw();
       }
     } else if (live.mode === "rotate") {
       if (Math.abs(live.deltaAngleDeg) >= 1) {
         const finalAngle = (((Math.round(live.origAngleDeg + live.deltaAngleDeg) % 360) + 360) % 360);
-        onSetPieceAngle(live.id, finalAngle);
+        onRotatePiecesZ([
+          {
+            id: live.id,
+            centerX: live.centerMmX,
+            centerY: live.centerMmY,
+            angle: finalAngle,
+          },
+        ]);
       } else {
         schedule2DRedraw();
       }
@@ -898,9 +1027,9 @@ export function PlateCanvas({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (selectedId && (e.shiftKey || e.altKey)) {
+    if (selectedIds.size > 0 && (e.shiftKey || e.altKey)) {
       e.preventDefault();
-      onRotatePiece(selectedId, e.deltaY < 0 ? 5 : -5);
+      rotateSelectedZ(e.deltaY < 0 ? 5 : -5);
     }
   };
 
@@ -911,11 +1040,21 @@ export function PlateCanvas({
     }
   }, [viewMode, draw2DFrame]);
 
-  const selectedPiece = selectedId ? placed.find((p) => p.id === selectedId) || null : null;
-  const selectedLocked = selectedId ? lockedIds.has(selectedId) : false;
-  const selectedConflict = selectedId
-    ? collisions.collidingIds.has(selectedId) || collisions.outOfBoundsIds.has(selectedId)
-    : false;
+  const selectedList = placed.filter((p) => selectedIds.has(p.id));
+  const selectedIdArray = selectedList.map((p) => p.id);
+  const allSelectedLocked =
+    selectedList.length > 0 && selectedList.every((p) => lockedIds.has(p.id));
+  const hasSelectedConflict = selectedList.some(
+    (p) => collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id)
+  );
+  const hasSelectedOob = selectedList.some((p) => collisions.outOfBoundsIds.has(p.id));
+  const canTiltSelected = selectedList.some((p) => trianglesById.has(p.id));
+  const selectedTitle =
+    selectedList.length === 1
+      ? fullLabelById.get(selectedList[0].id) ||
+        displayLabelById.get(selectedList[0].id) ||
+        selectedList[0].label
+      : `${selectedList.length} selecionados`;
 
   const canvasCursorClass =
     cursorStyle === "grabbing"
@@ -938,13 +1077,14 @@ export function PlateCanvas({
           trianglesById={trianglesById}
           displayLabelById={displayLabelById}
           lockedIds={lockedIds}
-          selectedId={selectedId}
+          selectedIds={selectedIds}
           collisions={collisions}
           maxModelZ={maxModelZ}
-          onSelect={onSelect}
-          onMovePiece={onMovePiece}
+          onSelectIds={onSelectIds}
+          onMovePieces={onMovePieces}
           onRotatePiece={onRotatePiece}
-          onSetPieceAngle={onSetPieceAngle}
+          onRotatePiecesZ={onRotatePiecesZ}
+          onTiltPieces3D={onTiltPieces3D}
         />
       ) : (
         <>
@@ -963,60 +1103,87 @@ export function PlateCanvas({
         </>
       )}
 
-      {/* Barra flutuante da peça selecionada */}
-      {selectedPiece && (
+      {/* Barra flutuante da seleção (1 ou vários modelos) */}
+      {selectedList.length > 0 && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 flex-wrap justify-center bg-slate-950/95 backdrop-blur-md border border-slate-700 px-3 py-1.5 rounded-2xl shadow-2xl text-[11px] max-w-[96%]">
-          <span className="font-bold text-cyan-300 truncate max-w-[160px]">
-            {displayLabelById.get(selectedPiece.id) || selectedPiece.label}
+          <span
+            className="font-bold text-cyan-300 truncate max-w-[160px]"
+            title={selectedTitle}
+          >
+            {selectedList.length === 1
+              ? displayLabelById.get(selectedList[0].id) || selectedList[0].label
+              : `${selectedList.length} selecionados`}
           </span>
-          {selectedConflict && (
+          {hasSelectedConflict && (
             <span className="flex items-center gap-1 text-rose-300 font-bold text-[10px]">
               <AlertTriangle className="w-3 h-3" />
-              {collisions.outOfBoundsIds.has(selectedPiece.id) ? "Borda" : "Colisão"}
+              {hasSelectedOob ? "Borda" : "Colisão"}
             </span>
           )}
           <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
           <button
             type="button"
-            onClick={() => onRotatePiece(selectedPiece.id, -15)}
+            onClick={() => rotateSelectedZ(-15)}
             className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px] flex items-center gap-0.5"
-            title="Girar -15°"
+            title="Girar -15° na chapa (Z)"
           >
             <RotateCcw className="w-3 h-3" />
             15°
           </button>
           <button
             type="button"
-            onClick={() => onRotatePiece(selectedPiece.id, 15)}
+            onClick={() => rotateSelectedZ(15)}
             className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-mono text-[10px] flex items-center gap-0.5"
-            title="Girar +15°"
+            title="Girar +15° na chapa (Z)"
           >
             15°
             <RotateCw className="w-3 h-3" />
           </button>
           <button
             type="button"
-            onClick={() => onRotatePiece(selectedPiece.id, 90)}
+            onClick={() => rotateSelectedZ(90)}
             className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 font-mono text-[10px] font-bold"
-            title="Girar 90°"
+            title="Girar 90° na chapa (Z)"
           >
             90°
           </button>
+          {canTiltSelected && (
+            <>
+              <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => onTiltPieces3D(selectedIdArray, "x", 90)}
+                className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 font-mono text-[10px] font-bold"
+                title="Deitar de lado 90° (vertical X)"
+              >
+                90°↕
+              </button>
+              <button
+                type="button"
+                onClick={() => onTiltPieces3D(selectedIdArray, "x", 180)}
+                className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-500/40 text-emerald-200 font-mono text-[10px] font-bold"
+                title="Virar de cabeça para baixo 180°"
+              >
+                180°↕
+              </button>
+            </>
+          )}
+          <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
           <button
             type="button"
-            onClick={() => onToggleLock(selectedPiece.id)}
+            onClick={() => onToggleLockIds(selectedIdArray)}
             className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 transition ${
-              selectedLocked
+              allSelectedLocked
                 ? "bg-amber-500/25 text-amber-300 border border-amber-500/40"
                 : "bg-slate-800 hover:bg-slate-700 text-slate-200"
             }`}
-            title={selectedLocked ? "Destravar" : "Travar"}
+            title={allSelectedLocked ? "Destravar" : "Travar"}
           >
-            {selectedLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+            {allSelectedLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
           </button>
           <button
             type="button"
-            onClick={() => onRemovePiece(selectedPiece.id)}
+            onClick={() => onRemovePieces(selectedIdArray)}
             className="px-2 py-0.5 rounded bg-rose-600/90 hover:bg-rose-500 text-white text-[10px] font-bold flex items-center gap-1 transition"
             title="Remover da mesa (Del)"
           >
@@ -1025,9 +1192,9 @@ export function PlateCanvas({
           </button>
           <button
             type="button"
-            onClick={() => onSelect(null)}
+            onClick={() => onSelectIds([])}
             className="p-1 text-slate-400 hover:text-white rounded"
-            title="Fechar"
+            title="Limpar seleção (Esc)"
           >
             <X className="w-3.5 h-3.5" />
           </button>

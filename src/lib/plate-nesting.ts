@@ -337,7 +337,90 @@ export function flipModel180(inputPositions: Float32Array): Float32Array {
 }
 
 /**
- * Detecta a face plana da base do troquel (ou modelo) e assenta a base perfeitamente
+ * Rotaciona a malha 3D em torno do eixo X ou Y do mundo (ex.: deixar de lado a 90°
+ * ou de cabeça para baixo a 180°), aplicando antes opcionalmente a rotação atual em Z
+ * (`preRotateZDeg`) para bater 1:1 com a prévia WebGL 3D.
+ * Assenta o resultado rente à chapa em Z=0 com cantos XY na origem (0, 0, 0).
+ */
+export function rotateModelTriangles3D(
+  inputPositions: Float32Array,
+  axis: "x" | "y",
+  angleDeg: number,
+  preRotateZDeg = 0
+): Float32Array {
+  const norm = ((angleDeg % 360) + 360) % 360;
+  let c: number;
+  let s: number;
+  if (norm === 0) {
+    c = 1;
+    s = 0;
+  } else if (norm === 90) {
+    c = 0;
+    s = 1;
+  } else if (norm === 180) {
+    c = -1;
+    s = 0;
+  } else if (norm === 270) {
+    c = 0;
+    s = -1;
+  } else {
+    const rad = (angleDeg * Math.PI) / 180;
+    c = Math.cos(rad);
+    s = Math.sin(rad);
+  }
+
+  const preNorm = ((preRotateZDeg % 360) + 360) % 360;
+  const out = new Float32Array(inputPositions.length);
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+
+  for (let i = 0; i < inputPositions.length; i += 3) {
+    let x = inputPositions[i];
+    let y = inputPositions[i + 1];
+    let z = inputPositions[i + 2];
+
+    if (preNorm !== 0) {
+      const rp = rotPt(x, y, preNorm);
+      x = rp.x;
+      y = rp.y;
+    }
+
+    let rx: number;
+    let ry: number;
+    let rz: number;
+    if (axis === "x") {
+      rx = x;
+      ry = y * c - z * s;
+      rz = y * s + z * c;
+    } else {
+      rx = x * c + z * s;
+      ry = y;
+      rz = -x * s + z * c;
+    }
+
+    out[i] = rx;
+    out[i + 1] = ry;
+    out[i + 2] = rz;
+
+    if (rx < minX) minX = rx;
+    if (ry < minY) minY = ry;
+    if (rz < minZ) minZ = rz;
+  }
+
+  if (Number.isFinite(minX)) {
+    for (let i = 0; i < out.length; i += 3) {
+      out[i] -= minX;
+      out[i + 1] -= minY;
+      out[i + 2] -= minZ;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Alinha automaticamente a maior face plana da base de troqueis/modelos
  * plana e reta no plano horizontal Z=0 (eliminando inclinações de 45° ou angulações do CAD).
  */
 export function alignTroquelBaseToBed(inputPositions: Float32Array): Float32Array {

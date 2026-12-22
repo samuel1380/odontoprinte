@@ -14,7 +14,9 @@ import {
   fmtMm,
   levelAndOrientDentalModel,
   flipModel180,
+  rotateModelTriangles3D,
   alignTroquelBaseToBed,
+  computePositionsDimensions,
 } from "../src/lib/plate-nesting";
 
 // STL binário mínimo: 1 triângulo (0,0,0)-(10,0,0)-(0,5,2)
@@ -861,6 +863,46 @@ describe("raster", () => {
       const allowedOrthogonal = [0, 90, 180, 270];
       const normalizedAngle = ((troquelPlaced.angle % 360) + 360) % 360;
       expect(allowedOrthogonal).toContain(normalizedAngle);
+    });
+
+    it("rotateModelTriangles3D tomba o modelo 90° de lado (X/Y) ou 180° de cabeça para baixo preservando Z=0", () => {
+      // Bloco 60 (X) × 40 (Y) × 15 (Z)
+      const mesh = new Float32Array([
+        0, 0, 0,
+        60, 0, 0,
+        0, 40, 15,
+      ]);
+
+      // Girar 90° em X -> Y (40) vira Z (40), Z (15) vira Y (15), X continua 60!
+      const rotX90 = rotateModelTriangles3D(mesh, "x", 90);
+      const dimX90 = computePositionsDimensions(rotX90);
+      expect(dimX90.x).toBeCloseTo(60, 1);
+      expect(dimX90.y).toBeCloseTo(15, 1);
+      expect(dimX90.z).toBeCloseTo(40, 1);
+
+      // Girar 90° em Y -> X (60) vira Z (60), Z (15) vira X (15), Y continua 40!
+      const rotY90 = rotateModelTriangles3D(mesh, "y", 90);
+      const dimY90 = computePositionsDimensions(rotY90);
+      expect(dimY90.x).toBeCloseTo(15, 1);
+      expect(dimY90.y).toBeCloseTo(40, 1);
+      expect(dimY90.z).toBeCloseTo(60, 1);
+
+      // Girar 180° em X -> vira de cabeça para baixo mantendo medidas 60 × 40 × 15 e base em Z=0
+      const rotX180 = rotateModelTriangles3D(mesh, "x", 180);
+      const dimX180 = computePositionsDimensions(rotX180);
+      expect(dimX180.x).toBeCloseTo(60, 1);
+      expect(dimX180.y).toBeCloseTo(40, 1);
+      expect(dimX180.z).toBeCloseTo(15, 1);
+      let minZ = Infinity;
+      for (let i = 2; i < rotX180.length; i += 3) if (rotX180[i] < minZ) minZ = rotX180[i];
+      expect(minZ).toBeCloseTo(0, 4);
+
+      // Com preRotateZDeg=90 antes de girar X=90° -> X original (60) foi pra Y (60), depois virou Z (60)!
+      const preZRotX = rotateModelTriangles3D(mesh, "x", 90, 90);
+      const dimPre = computePositionsDimensions(preZRotX);
+      expect(dimPre.x).toBeCloseTo(40, 1);
+      expect(dimPre.y).toBeCloseTo(15, 1);
+      expect(dimPre.z).toBeCloseTo(60, 1);
     });
   });
 });
