@@ -5,7 +5,10 @@ import { computeRotatedBounds, type PlacedItem } from "@/lib/plate-nesting";
 import {
   buildRotatedPlacedPixels,
   checkPlateCollisions,
+  isPointInExclusionZone,
+  shouldAutoFillStroke,
   type CollisionReport,
+  type PlateExclusionZone,
 } from "@/lib/plate-nesting-engine";
 import {
   ZoomIn,
@@ -758,6 +761,203 @@ function buildSelectedGizmoLines(
   };
 }
 
+/** Constrói geometria 3D (triângulos translúcidos + bordas vivas) das zonas bloqueadas sem luz UV na chapa. */
+function buildExclusionZonesGeometry3D(
+  zones: PlateExclusionZone[],
+  plateW: number,
+  plateD: number
+): {
+  triPos: Float32Array;
+  triCol: Float32Array;
+  linePos: Float32Array;
+  lineCol: Float32Array;
+} {
+  const triPos: number[] = [];
+  const triCol: number[] = [];
+  const linePos: number[] = [];
+  const lineCol: number[] = [];
+
+  const clampX = (x: number) => Math.max(0.1, Math.min(plateW - 0.1, x));
+  const clampY = (y: number) => Math.max(0.1, Math.min(plateD - 0.1, y));
+
+  const pushTri = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    z: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number
+  ) => {
+    triPos.push(x0, y0, z, x1, y1, z, x2, y2, z);
+    triCol.push(r, g, b, a, r, g, b, a, r, g, b, a);
+  };
+
+  const pushLine = (
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    z: number,
+    r: number,
+    g: number,
+    b: number,
+    a: number
+  ) => {
+    linePos.push(x0, y0, z, x1, y1, z);
+    lineCol.push(r, g, b, a, r, g, b, a);
+  };
+
+  const pushDisc = (
+    cx: number,
+    cy: number,
+    rad: number,
+    segs: number,
+    zFill: number,
+    alpha: number
+  ) => {
+    const ccx = clampX(cx);
+    const ccy = clampY(cy);
+    for (let i = 0; i < segs; i++) {
+      const a0 = (i / segs) * Math.PI * 2;
+      const a1 = ((i + 1) / segs) * Math.PI * 2;
+      pushTri(
+        ccx,
+        ccy,
+        clampX(cx + Math.cos(a0) * rad),
+        clampY(cy + Math.sin(a0) * rad),
+        clampX(cx + Math.cos(a1) * rad),
+        clampY(cy + Math.sin(a1) * rad),
+        zFill,
+        0.96,
+        0.18,
+        0.34,
+        alpha
+      );
+    }
+  };
+
+  const zFill = 0.22;
+  const zLine = 0.32;
+
+  for (const z of zones) {
+    const isDraft = z.id === "__draft__";
+    const fillAlpha = isDraft ? 0.42 : 0.32;
+    const borderR = isDraft ? 1.0 : 0.99;
+    const borderG = isDraft ? 0.62 : 0.36;
+    const borderB = isDraft ? 0.68 : 0.46;
+
+    if (z.kind === "circle") {
+      if (!(z.r > 0)) continue;
+      const segs = 36;
+      pushDisc(z.cx, z.cy, z.r, segs, zFill, fillAlpha);
+      for (let i = 0; i < segs; i++) {
+        const a0 = (i / segs) * Math.PI * 2;
+        const a1 = ((i + 1) / segs) * Math.PI * 2;
+        pushLine(
+          clampX(z.cx + Math.cos(a0) * z.r),
+          clampY(z.cy + Math.sin(a0) * z.r),
+          clampX(z.cx + Math.cos(a1) * z.r),
+          clampY(z.cy + Math.sin(a1) * z.r),
+          zLine,
+          borderR,
+          borderG,
+          borderB,
+          0.98
+        );
+      }
+      // Listras diagonais sutis dentro do círculo para leitura imediata em 3D
+      const step = Math.max(4.5, z.r * 0.42);
+      for (let d = -z.r + step * 0.5; d < z.r; d += step) {
+        const half = Math.sqrt(Math.max(0, z.r * z.r - d * d));
+        if (half < 1.5) continue;
+        const k = 0.70710678;
+        const x0 = z.cx + (d - half) * k;
+        const y0 = z.cy + (d + half) * k;
+        const x1 = z.cx + (d + half) * k;
+        const y1 = z.cy + (d - half) * k;
+        pushLine(clampX(x0), clampY(y0), clampX(x1), clampY(y1), zLine, 1.0, 0.40, 0.50, 0.45);
+      }
+    } else if (z.points.length > 0) {
+      const pts = z.points;
+      const rad = Math.max(1.0, z.radius);
+
+      // Preenchimento interno por scanline para curvas/círculos desenhados à mão (funciona com qualquer forma côncava!)
+      if (z.filled && pts.length >= 3) {
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (let i = 0; i < pts.length; i++) {
+          if (pts[i][1] < minY) minY = pts[i][1];
+          if (pts[i][1] > maxY) maxY = pts[i][1];
+        }
+        const scanStep = 1.6;
+        for (let y = minY; y < maxY; y += scanStep) {
+          const ym = y + scanStep * 0.5;
+          const xs: number[] = [];
+          for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+            const yi = pts[i][1];
+            const yj = pts[j][1];
+            if ((yi <= ym && yj > ym) || (yj <= ym && yi > ym)) {
+              const xi = pts[i][0];
+              const xj = pts[j][0];
+              xs.push(xi + ((ym - yi) / (yj - yi)) * (xj - xi));
+            }
+          }
+          xs.sort((a, b) => a - b);
+          const y0 = clampY(y);
+          const y1 = clampY(Math.min(maxY, y + scanStep));
+          for (let k = 0; k + 1 < xs.length; k += 2) {
+            const x0 = clampX(xs[k]);
+            const x1 = clampX(xs[k + 1]);
+            if (x1 - x0 < 0.2) continue;
+            pushTri(x0, y0, x1, y0, x1, y1, zFill, 0.96, 0.18, 0.34, fillAlpha);
+            pushTri(x0, y0, x1, y1, x0, y1, zFill, 0.96, 0.18, 0.34, fillAlpha);
+          }
+        }
+      }
+
+      // Cápsulas do pincel ao longo do traço
+      if (pts.length === 1) {
+        pushDisc(pts[0][0], pts[0][1], rad, 14, zFill, fillAlpha);
+      } else {
+        for (let i = 1; i < pts.length; i++) {
+          const [ax, ay] = pts[i - 1];
+          const [bx, by] = pts[i];
+          const dx = bx - ax;
+          const dy = by - ay;
+          const len = Math.hypot(dx, dy) || 1;
+          const nx = (-dy / len) * rad;
+          const ny = (dx / len) * rad;
+          const p0x = clampX(ax + nx), p0y = clampY(ay + ny);
+          const p1x = clampX(ax - nx), p1y = clampY(ay - ny);
+          const p2x = clampX(bx - nx), p2y = clampY(by - ny);
+          const p3x = clampX(bx + nx), p3y = clampY(by + ny);
+          pushTri(p0x, p0y, p1x, p1y, p2x, p2y, zFill, 0.96, 0.18, 0.34, fillAlpha);
+          pushTri(p0x, p0y, p2x, p2y, p3x, p3y, zFill, 0.96, 0.18, 0.34, fillAlpha);
+          pushLine(clampX(ax), clampY(ay), clampX(bx), clampY(by), zLine, borderR, borderG, borderB, 0.96);
+        }
+        if (z.filled && pts.length >= 3) {
+          const last = pts[pts.length - 1];
+          pushLine(clampX(last[0]), clampY(last[1]), clampX(pts[0][0]), clampY(pts[0][1]), zLine, borderR, borderG, borderB, 0.96);
+        }
+        pushDisc(pts[0][0], pts[0][1], rad, 10, zFill, fillAlpha);
+        pushDisc(pts[pts.length - 1][0], pts[pts.length - 1][1], rad, 10, zFill, fillAlpha);
+      }
+    }
+  }
+
+  return {
+    triPos: new Float32Array(triPos),
+    triCol: new Float32Array(triCol),
+    linePos: new Float32Array(linePos),
+    lineCol: new Float32Array(lineCol),
+  };
+}
+
 interface GpuMeshCache {
   sourceRef: Float32Array;
   vbo: WebGLBuffer;
@@ -851,6 +1051,11 @@ export interface PlateWebGLViewProps {
   selectedIds: Set<string>;
   collisions: CollisionReport;
   maxModelZ: number;
+  exclusionZones: PlateExclusionZone[];
+  drawMode: boolean;
+  drawTool: "freehand" | "circle" | "eraser";
+  drawBrushMm: number;
+  onExclusionZonesChange: (zones: PlateExclusionZone[]) => void;
   onSelectIds: (ids: string[]) => void;
   onMovePieces: (moves: Array<{ id: string; x: number; y: number }>) => void;
   onRotatePiece: (id: string, deltaDeg: number) => void;
@@ -870,6 +1075,11 @@ export function PlateWebGLView({
   selectedIds,
   collisions,
   maxModelZ,
+  exclusionZones,
+  drawMode,
+  drawTool,
+  drawBrushMm,
+  onExclusionZonesChange,
   onSelectIds,
   onMovePieces,
   onRotatePiece,
@@ -944,6 +1154,17 @@ export function PlateWebGLView({
   const hoveredAxisRef = useRef<GizmoAxis | null>(null);
   const lastGizmoCenterRef = useRef<GizmoCenterInfo | null>(null);
   const marqueeRef = useRef<MarqueeState | null>(null);
+  const liveDraw3DRef = useRef<{
+    tool: "freehand" | "circle" | "eraser";
+    pointerId: number;
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    points: Array<[number, number]>;
+  } | null>(null);
+  const exclusionZonesRef = useRef(exclusionZones);
+  exclusionZonesRef.current = exclusionZones;
 
   // Interação de câmera (botão direito = órbita 360°, botão do meio / Shift+direito = pan)
   const camDragRef = useRef<{
@@ -969,7 +1190,10 @@ export function PlateWebGLView({
 
   const labelDescriptors = useMemo<LabelDescriptor[]>(() => {
     return placed.map((p, idx) => {
-      const hasError = collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
+      const hasError =
+        collisions.collidingIds.has(p.id) ||
+        collisions.outOfBoundsIds.has(p.id) ||
+        collisions.excludedIds.has(p.id);
       const isSelected = selectedIds.has(p.id);
       const rgb = hasError
         ? ERROR_RESIN_RGB
@@ -1495,7 +1719,10 @@ export function PlateWebGLView({
     let singleLiveZDeg = 0;
 
     placed.forEach((p, idx) => {
-      const hasError = effCol.collidingIds.has(p.id) || effCol.outOfBoundsIds.has(p.id);
+      const hasError =
+        effCol.collidingIds.has(p.id) ||
+        effCol.outOfBoundsIds.has(p.id) ||
+        effCol.excludedIds.has(p.id);
       const isSelected = effectiveSelected.has(p.id);
       const mesh = getMeshVbo(gl, p);
       const tr = computePieceTransform(p, live);
@@ -1543,10 +1770,110 @@ export function PlateWebGLView({
       }
     });
 
-    // 4. Gizmo 3D Esférico estilo Halot Box (Círculo Azul Z + Vermelho X + Verde Y)
+    // 3.5 Áreas bloqueadas sem luz UV desenhadas sobre a chapa 3D
     let hudInfo: { sx: number; sy: number; text: string; borderColor: string; bgColor: string } | null = null;
+    const liveDraft3D = liveDraw3DRef.current;
+    const zonesToDraw: PlateExclusionZone[] = [...exclusionZones];
+    if (liveDraft3D && liveDraft3D.tool === "circle") {
+      const r = Math.hypot(liveDraft3D.curX - liveDraft3D.startX, liveDraft3D.curY - liveDraft3D.startY);
+      zonesToDraw.push({
+        id: "__draft__",
+        kind: "circle",
+        cx: liveDraft3D.startX,
+        cy: liveDraft3D.startY,
+        r: Math.max(1.5, r),
+      });
+      const phud = projectPoint3D(vp, liveDraft3D.startX, liveDraft3D.startY, 8, cssW, cssH);
+      if (phud.visible) {
+        hudInfo = {
+          sx: phud.sx,
+          sy: phud.sy,
+          text: `Área sem UV · Ø ${(Math.max(1.5, r) * 2).toFixed(0)} mm`,
+          borderColor: "#fda4af",
+          bgColor: "rgba(136, 19, 55, 0.94)",
+        };
+      }
+    } else if (liveDraft3D && liveDraft3D.tool === "freehand" && liveDraft3D.points.length > 0) {
+      const filled = shouldAutoFillStroke(liveDraft3D.points, drawBrushMm);
+      zonesToDraw.push({
+        id: "__draft__",
+        kind: "stroke",
+        points: liveDraft3D.points,
+        radius: drawBrushMm,
+        filled,
+      });
+      if (filled) {
+        const phud = projectPoint3D(vp, liveDraft3D.curX, liveDraft3D.curY, 8, cssW, cssH);
+        if (phud.visible) {
+          hudInfo = {
+            sx: phud.sx,
+            sy: phud.sy,
+            text: "Área fechada (sem UV)",
+            borderColor: "#fda4af",
+            bgColor: "rgba(136, 19, 55, 0.94)",
+          };
+        }
+      }
+    }
 
-    if (selCount > 0 && gizmoVboRef.current && !(marquee && marquee.moved)) {
+    if (zonesToDraw.length > 0 && gizmoVboRef.current) {
+      const exGeom = buildExclusionZonesGeometry3D(zonesToDraw, plateW, plateD);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.useProgram(progs.line);
+      gl.uniformMatrix4fv(progs.uLineViewProj, false, vp);
+      gl.depthMask(false);
+
+      if (exGeom.triPos.length > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, gizmoVboRef.current.pos);
+        gl.bufferData(gl.ARRAY_BUFFER, exGeom.triPos, gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(progs.linePosLoc);
+        gl.vertexAttribPointer(progs.linePosLoc, 3, gl.FLOAT, false, 0, 0);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, gizmoVboRef.current.col);
+        gl.bufferData(gl.ARRAY_BUFFER, exGeom.triCol, gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(progs.lineColLoc);
+        gl.vertexAttribPointer(progs.lineColLoc, 4, gl.FLOAT, false, 0, 0);
+
+        gl.depthFunc(gl.LEQUAL);
+        gl.drawArrays(gl.TRIANGLES, 0, exGeom.triPos.length / 3);
+      }
+
+      if (exGeom.linePos.length > 0) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, gizmoVboRef.current.pos);
+        gl.bufferData(gl.ARRAY_BUFFER, exGeom.linePos, gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(progs.linePosLoc);
+        gl.vertexAttribPointer(progs.linePosLoc, 3, gl.FLOAT, false, 0, 0);
+
+        gl.bindBuffer(gl.ARRAY_BUFFER, gizmoVboRef.current.col);
+        gl.bufferData(gl.ARRAY_BUFFER, exGeom.lineCol, gl.DYNAMIC_DRAW);
+        gl.enableVertexAttribArray(progs.lineColLoc);
+        gl.vertexAttribPointer(progs.lineColLoc, 4, gl.FLOAT, false, 0, 0);
+
+        gl.depthFunc(gl.LEQUAL);
+        gl.drawArrays(gl.LINES, 0, exGeom.linePos.length / 3);
+
+        // Contorno raio-X sutil por baixo dos modelos para nunca perder a referência da zona sem UV
+        const xrayEx = new Float32Array(exGeom.lineCol.length);
+        for (let i = 0; i < exGeom.lineCol.length; i += 4) {
+          xrayEx[i] = exGeom.lineCol[i];
+          xrayEx[i + 1] = exGeom.lineCol[i + 1];
+          xrayEx[i + 2] = exGeom.lineCol[i + 2];
+          xrayEx[i + 3] = exGeom.lineCol[i + 3] * 0.42;
+        }
+        gl.bufferData(gl.ARRAY_BUFFER, xrayEx, gl.DYNAMIC_DRAW);
+        gl.depthFunc(gl.GREATER);
+        gl.drawArrays(gl.LINES, 0, exGeom.linePos.length / 3);
+      }
+
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.disableVertexAttribArray(progs.lineColLoc);
+      gl.disable(gl.BLEND);
+    }
+
+    // 4. Gizmo 3D Esférico estilo Halot Box (Círculo Azul Z + Vermelho X + Verde Y)
+    if (!drawMode && selCount > 0 && gizmoVboRef.current && !(marquee && marquee.moved)) {
       const gCx =
         live && live.mode === "rotate" ? live.centerX : (selMinX + selMaxX) * 0.5;
       const gCy =
@@ -1684,6 +2011,9 @@ export function PlateWebGLView({
     placed,
     collisions,
     selectedIds,
+    exclusionZones,
+    drawMode,
+    drawBrushMm,
     colorMode,
     computeSceneCamera,
     ensurePlateGeometry,
@@ -2214,7 +2544,7 @@ export function PlateWebGLView({
             if (!orig) return p;
             return { ...p, x: orig.x + live.dxMm, y: orig.y + live.dyMm };
           });
-          liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin);
+          liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin, exclusionZonesRef.current);
         }
       } else {
         const curAng = pointerAngleOnAxisPlane(
@@ -2284,7 +2614,7 @@ export function PlateWebGLView({
                 pix: rotData.pix,
               };
             });
-            liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin);
+            liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin, exclusionZonesRef.current);
           }
         }
       }
@@ -2416,6 +2746,42 @@ export function PlateWebGLView({
 
     if (e.button !== 0) return;
 
+    // Modo Desenhar área sem luz UV direto sobre a mesa 3D (botão direito continua orbitando a câmera!)
+    if (drawMode) {
+      const pt = clientToPlaneZ(e.clientX, e.clientY, 0);
+      if (!pt) return;
+      const cx = Math.max(0, Math.min(plateW, Math.round(pt.x * 10) / 10));
+      const cy = Math.max(0, Math.min(plateD, Math.round(pt.y * 10) / 10));
+      canvas.setPointerCapture(e.pointerId);
+      if (drawTool === "eraser") {
+        liveDraw3DRef.current = {
+          tool: "eraser",
+          pointerId: e.pointerId,
+          startX: cx,
+          startY: cy,
+          curX: cx,
+          curY: cy,
+          points: [],
+        };
+        const tol = Math.max(4, drawBrushMm * 0.65);
+        const cur = exclusionZonesRef.current;
+        const filtered = cur.filter((z) => !isPointInExclusionZone(cx, cy, z, tol));
+        if (filtered.length !== cur.length) onExclusionZonesChange(filtered);
+      } else {
+        liveDraw3DRef.current = {
+          tool: drawTool,
+          pointerId: e.pointerId,
+          startX: cx,
+          startY: cy,
+          curX: cx,
+          curY: cy,
+          points: [[cx, cy]],
+        };
+      }
+      scheduleRender();
+      return;
+    }
+
     // Botão ESQUERDO ("atirar"):
     // 1) Verifica os 3 círculos de rotação (Vermelho X, Verde Y, Azul Z) da seleção atual
     if (selectedIds.size > 0) {
@@ -2461,6 +2827,31 @@ export function PlateWebGLView({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
+
+    // 0. Desenho de área sem UV ativo em 3D
+    const draft3D = liveDraw3DRef.current;
+    if (draft3D) {
+      const pt = clientToPlaneZ(e.clientX, e.clientY, 0);
+      if (pt) {
+        const cx = Math.max(0, Math.min(plateW, Math.round(pt.x * 10) / 10));
+        const cy = Math.max(0, Math.min(plateD, Math.round(pt.y * 10) / 10));
+        draft3D.curX = cx;
+        draft3D.curY = cy;
+        if (draft3D.tool === "eraser") {
+          const tol = Math.max(4, drawBrushMm * 0.65);
+          const cur = exclusionZonesRef.current;
+          const filtered = cur.filter((z) => !isPointInExclusionZone(cx, cy, z, tol));
+          if (filtered.length !== cur.length) onExclusionZonesChange(filtered);
+        } else if (draft3D.tool === "freehand") {
+          const last = draft3D.points[draft3D.points.length - 1];
+          if (!last || Math.hypot(cx - last[0], cy - last[1]) >= 1.5) {
+            draft3D.points.push([cx, cy]);
+          }
+        }
+        scheduleRender();
+      }
+      return;
+    }
 
     // 1. Arraste ou giro 3D ativo
     if (liveTransformRef.current) {
@@ -2509,7 +2900,11 @@ export function PlateWebGLView({
       return;
     }
 
-    // 4. Hover suave nos 3 círculos de rotação (brilha instantaneamente o círculo sob o mouse!)
+    // 4. Hover suave nos 3 círculos de rotação (desativado no modo Desenhar)
+    if (drawMode) {
+      if (cursorKind !== "default") setCursorKind("default");
+      return;
+    }
     if (selectedIds.size > 0) {
       const hitAxis = hitTestGizmoRings(e.clientX, e.clientY);
       if (hitAxis !== hoveredAxisRef.current) {
@@ -2547,6 +2942,39 @@ export function PlateWebGLView({
       canvasRef.current?.releasePointerCapture(e.pointerId);
     } catch {
       //
+    }
+
+    const draft3D = liveDraw3DRef.current;
+    if (draft3D) {
+      liveDraw3DRef.current = null;
+      if (draft3D.tool === "circle") {
+        const dragR = Math.hypot(draft3D.curX - draft3D.startX, draft3D.curY - draft3D.startY);
+        const finalR = Math.round((dragR >= 2.0 ? dragR : drawBrushMm) * 10) / 10;
+        onExclusionZonesChange([
+          ...exclusionZonesRef.current,
+          {
+            id: crypto.randomUUID(),
+            kind: "circle",
+            cx: draft3D.startX,
+            cy: draft3D.startY,
+            r: finalR,
+          },
+        ]);
+      } else if (draft3D.tool === "freehand" && draft3D.points.length > 0) {
+        const filled = shouldAutoFillStroke(draft3D.points, drawBrushMm);
+        onExclusionZonesChange([
+          ...exclusionZonesRef.current,
+          {
+            id: crypto.randomUUID(),
+            kind: "stroke",
+            points: draft3D.points,
+            radius: drawBrushMm,
+            filled,
+          },
+        ]);
+      }
+      scheduleRender();
+      return;
     }
 
     if (liveTransformRef.current) {
@@ -2671,14 +3099,15 @@ export function PlateWebGLView({
     );
   }
 
-  const canvasCursorClass =
-    cursorKind === "dragging"
-      ? "cursor-grabbing"
-      : cursorKind === "move"
-      ? "cursor-move"
-      : cursorKind === "rotate"
-      ? "cursor-grab"
-      : "cursor-default";
+  const canvasCursorClass = drawMode
+    ? "cursor-crosshair"
+    : cursorKind === "dragging"
+    ? "cursor-grabbing"
+    : cursorKind === "move"
+    ? "cursor-move"
+    : cursorKind === "rotate"
+    ? "cursor-grab"
+    : "cursor-default";
 
   return (
     <div
@@ -2742,7 +3171,9 @@ export function PlateWebGLView({
               touchAction: "none",
               borderColor: lb.hasError ? "#fda4af" : lb.selected ? "#ffffff" : lb.color,
             }}
-            className={`invisible absolute z-10 flex px-2 py-0.5 rounded-full text-[10px] font-bold text-white border shadow-lg whitespace-nowrap items-center gap-1 hover:brightness-110 cursor-move ${
+            className={`invisible absolute z-10 flex px-2 py-0.5 rounded-full text-[10px] font-bold text-white border shadow-lg whitespace-nowrap items-center gap-1 hover:brightness-110 ${
+              drawMode ? "pointer-events-none opacity-65" : "cursor-move"
+            } ${
               lb.hasError
                 ? "bg-rose-950/90"
                 : lb.selected

@@ -31,6 +31,32 @@ import {
 export type JigsawAngleMode = "free" | "orthogonal";
 export type JigsawEffort = "fast" | "standard" | "turbo";
 
+/**
+ * Área bloqueada na chapa (ex.: LED/LCD sem luz UV ou região danificada).
+ * O motor de montagem nunca posiciona modelos dentro dessas regiões.
+ */
+export type PlateExclusionZone =
+  | {
+      id: string;
+      kind: "circle";
+      /** Centro X em mm na chapa (0..plateW) */
+      cx: number;
+      /** Centro Y em mm na chapa (0..plateD) */
+      cy: number;
+      /** Raio em mm */
+      r: number;
+    }
+  | {
+      id: string;
+      kind: "stroke";
+      /** Pontos [xMm, yMm] ao longo do desenho livre na chapa */
+      points: Array<[number, number]>;
+      /** Raio do pincel em mm */
+      radius: number;
+      /** Quando true, preenche também todo o interior da forma fechada (ex.: círculo desenhado à mão) */
+      filled?: boolean;
+    };
+
 export interface LockedPlacement {
   x: number;
   y: number;
@@ -55,6 +81,8 @@ export interface JigsawPackOptions {
   effort?: JigsawEffort;
   /** Centraliza o conjunto final na chapa quando não houver peças travadas. Padrão: true */
   centerResult?: boolean;
+  /** Áreas bloqueadas na chapa onde nenhum modelo pode encostar (ex.: pontos sem luz UV no LCD) */
+  exclusionZones?: PlateExclusionZone[];
   /** Callback opcional de progresso (0..100) e etapa atual */
   onProgress?: (percent: number, stage: string) => void;
 }
@@ -119,7 +147,217 @@ export const JIGSAW_PRESETS: PlatePresetConfig[] = [
 export interface CollisionReport {
   collidingIds: Set<string>;
   outOfBoundsIds: Set<string>;
+  excludedIds: Set<string>;
   minClearanceMm: number;
+}
+
+/* ============================================================================
+ * 0. Geometria das Áreas Bloqueadas (Pontos sem UV / Zonas de Exclusão)
+ * ============================================================================ */
+
+function distSqPointToSegment(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq < 1e-10) {
+    const dx = px - ax;
+    const dy = py - ay;
+    return dx * dx + dy * dy;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  const cx = ax + t * vx;
+  const cy = ay + t * vy;
+  const dx = px - cx;
+  const dy = py - cy;
+  return dx * dx + dy * dy;
+}
+
+function isPointInPolygon2D(px: number, py: number, pts: Array<[number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i][0];
+    const yi = pts[i][1];
+    const xj = pts[j][0];
+    const yj = pts[j][1];
+    const intersect =
+      yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Detecta se um traço desenhado à mão livre forma uma curva/círculo fechado
+ * (para preencher automaticamente todo o interior e nunca cair um modelo lá dentro!).
+ */
+export function shouldAutoFillStroke(
+  points: Array<[number, number]>,
+  radius: number
+): boolean {
+  if (points.length < 8) return false;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let pathLen = 0;
+  let signedArea2 = 0;
+
+  for (let i = 0; i < points.length; i++) {
+    const [x, y] = points[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    if (i > 0) {
+      pathLen += Math.hypot(x - points[i - 1][0], y - points[i - 1][1]);
+    }
+    const next = points[(i + 1) % points.length];
+    signedArea2 += x * next[1] - next[0] * y;
+  }
+
+  const bw = maxX - minX;
+  const bh = maxY - minY;
+  if (bw < 6 || bh < 6) return false;
+
+  const diag = Math.hypot(bw, bh);
+  if (pathLen < Math.max(22, radius * 3.0)) return false;
+
+  const first = points[0];
+  const last = points[points.length - 1];
+  const closeDist = Math.hypot(last[0] - first[0], last[1] - first[1]);
+  const polyArea = Math.abs(signedArea2) * 0.5;
+  const bboxArea = bw * bh;
+
+  if (closeDist <= Math.max(radius * 2.4, 12, diag * 0.36)) {
+    return polyArea >= Math.max(16, bboxArea * 0.14);
+  }
+  return closeDist <= diag * 0.55 && polyArea >= Math.max(28, bboxArea * 0.28);
+}
+
+export function getExclusionZoneBounds(
+  zone: PlateExclusionZone,
+  extraMarginMm = 0
+): { minX: number; minY: number; maxX: number; maxY: number } {
+  if (zone.kind === "circle") {
+    const rad = Math.max(0, zone.r) + extraMarginMm;
+    return {
+      minX: zone.cx - rad,
+      minY: zone.cy - rad,
+      maxX: zone.cx + rad,
+      maxY: zone.cy + rad,
+    };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < zone.points.length; i++) {
+    const [x, y] = zone.points[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const rad = Math.max(0.5, zone.radius) + extraMarginMm;
+  return {
+    minX: minX - rad,
+    minY: minY - rad,
+    maxX: maxX + rad,
+    maxY: maxY + rad,
+  };
+}
+
+export function isPointInExclusionZone(
+  xMm: number,
+  yMm: number,
+  zone: PlateExclusionZone,
+  extraMarginMm = 0
+): boolean {
+  if (zone.kind === "circle") {
+    const rad = Math.max(0, zone.r) + extraMarginMm;
+    const dx = xMm - zone.cx;
+    const dy = yMm - zone.cy;
+    return dx * dx + dy * dy <= rad * rad;
+  }
+
+  const pts = zone.points;
+  if (pts.length === 0) return false;
+  const rad = Math.max(0.5, zone.radius) + extraMarginMm;
+  const radSq = rad * rad;
+
+  if (zone.filled && pts.length >= 3 && isPointInPolygon2D(xMm, yMm, pts)) {
+    return true;
+  }
+
+  if (pts.length === 1) {
+    const dx = xMm - pts[0][0];
+    const dy = yMm - pts[0][1];
+    return dx * dx + dy * dy <= radSq;
+  }
+
+  for (let i = 1; i < pts.length; i++) {
+    if (
+      distSqPointToSegment(xMm, yMm, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]) <=
+      radSq
+    ) {
+      return true;
+    }
+  }
+  if (zone.filled && pts.length >= 3) {
+    const last = pts[pts.length - 1];
+    if (distSqPointToSegment(xMm, yMm, last[0], last[1], pts[0][0], pts[0][1]) <= radSq) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function rasterizeExclusionZones(
+  zones: PlateExclusionZone[] | undefined,
+  pw: number,
+  ph: number,
+  cell: number,
+  margin: number,
+  extraClearanceMm = 0
+): { bits: Uint32Array; hasAny: boolean } {
+  const wpr = (pw + 31) >>> 5;
+  const bits = new Uint32Array(ph * wpr);
+  if (!zones || zones.length === 0) {
+    return { bits, hasAny: false };
+  }
+
+  let hasAny = false;
+  for (const zone of zones) {
+    if (zone.kind === "circle" && !(zone.r > 0)) continue;
+    if (zone.kind === "stroke" && zone.points.length === 0) continue;
+
+    const b = getExclusionZoneBounds(zone, extraClearanceMm);
+    const gx0 = Math.max(0, Math.floor((b.minX - margin) / cell) - 1);
+    const gx1 = Math.min(pw - 1, Math.ceil((b.maxX - margin) / cell) + 1);
+    const gy0 = Math.max(0, Math.floor((b.minY - margin) / cell) - 1);
+    const gy1 = Math.min(ph - 1, Math.ceil((b.maxY - margin) / cell) + 1);
+
+    for (let y = gy0; y <= gy1; y++) {
+      const yMm = margin + (y + 0.5) * cell;
+      const bitRow = y * wpr;
+      for (let x = gx0; x <= gx1; x++) {
+        const xMm = margin + (x + 0.5) * cell;
+        if (isPointInExclusionZone(xMm, yMm, zone, extraClearanceMm)) {
+          bits[bitRow + (x >>> 5)] |= 1 << (x & 31);
+          hasAny = true;
+        }
+      }
+    }
+  }
+
+  return { bits, hasAny };
 }
 
 /* ============================================================================
@@ -622,6 +860,8 @@ class PlateBoard {
   readonly haloOuterSq: number;
   readonly occ: Uint8Array;
   readonly forbiddenBits: Uint32Array;
+  readonly staticForbiddenBits: Uint32Array | null;
+  readonly hasStaticForbidden: boolean;
   readonly halo: Float32Array;
   readonly wallBonus: Float32Array;
   hasAny = false;
@@ -630,7 +870,14 @@ class PlateBoard {
   maxX = -1;
   maxY = -1;
 
-  constructor(pw: number, ph: number, cell: number, gapMm: number) {
+  constructor(
+    pw: number,
+    ph: number,
+    cell: number,
+    gapMm: number,
+    staticForbiddenBits: Uint32Array | null = null,
+    hasStaticForbidden = false
+  ) {
     this.pw = pw;
     this.ph = ph;
     this.cell = cell;
@@ -642,6 +889,11 @@ class PlateBoard {
     this.haloOuterSq = haloRadius * haloRadius;
     this.occ = new Uint8Array(pw * ph);
     this.forbiddenBits = new Uint32Array(ph * this.wordsPerRow);
+    this.staticForbiddenBits = hasStaticForbidden ? staticForbiddenBits : null;
+    this.hasStaticForbidden = Boolean(hasStaticForbidden && staticForbiddenBits);
+    if (this.staticForbiddenBits) {
+      this.forbiddenBits.set(this.staticForbiddenBits);
+    }
     this.halo = new Float32Array(pw * ph);
     this.wallBonus = new Float32Array(pw * ph);
 
@@ -660,7 +912,11 @@ class PlateBoard {
 
   reset(): void {
     this.occ.fill(0);
-    this.forbiddenBits.fill(0);
+    if (this.staticForbiddenBits) {
+      this.forbiddenBits.set(this.staticForbiddenBits);
+    } else {
+      this.forbiddenBits.fill(0);
+    }
     this.halo.fill(0);
     this.hasAny = false;
     this.minX = Infinity;
@@ -693,7 +949,11 @@ class PlateBoard {
   }
 
   rebuildFields(): void {
-    this.forbiddenBits.fill(0);
+    if (this.staticForbiddenBits) {
+      this.forbiddenBits.set(this.staticForbiddenBits);
+    } else {
+      this.forbiddenBits.fill(0);
+    }
     if (!this.hasAny) {
       this.halo.fill(0);
       return;
@@ -728,13 +988,12 @@ class PlateBoard {
     }
   }
 
-  fitsAt(mask: PreparedMask, cx: number, cy: number): boolean {
-    if (cx < 0 || cy < 0 || cx + mask.w > this.pw || cy + mask.h > this.ph) {
-      return false;
-    }
-    if (!this.hasAny) return true;
-
-    const fBits = this.forbiddenBits;
+  private fitsAgainstBits(
+    fBits: Uint32Array,
+    mask: PreparedMask,
+    cx: number,
+    cy: number
+  ): boolean {
     const wpr = this.wordsPerRow;
     const probes = mask.probes;
 
@@ -775,6 +1034,22 @@ class PlateBoard {
       }
     }
     return true;
+  }
+
+  fitsAt(mask: PreparedMask, cx: number, cy: number): boolean {
+    if (cx < 0 || cy < 0 || cx + mask.w > this.pw || cy + mask.h > this.ph) {
+      return false;
+    }
+    if (!this.hasAny && !this.hasStaticForbidden) return true;
+    return this.fitsAgainstBits(this.forbiddenBits, mask, cx, cy);
+  }
+
+  fitsStaticOnly(mask: PreparedMask, cx: number, cy: number): boolean {
+    if (cx < 0 || cy < 0 || cx + mask.w > this.pw || cy + mask.h > this.ph) {
+      return false;
+    }
+    if (!this.staticForbiddenBits) return true;
+    return this.fitsAgainstBits(this.staticForbiddenBits, mask, cx, cy);
   }
 
   /**
@@ -1933,7 +2208,8 @@ function tryInsertFine(
 function centerPlacements(
   placements: InternalPlacement[],
   pw: number,
-  ph: number
+  ph: number,
+  board?: PlateBoard
 ): InternalPlacement[] {
   if (placements.length === 0) return placements;
   if (placements.some((p) => p.locked)) return placements;
@@ -1954,20 +2230,32 @@ function centerPlacements(
   const groupH = maxY - minY;
   const targetX0 = Math.floor((pw - groupW) / 2);
   const targetY0 = Math.floor((ph - groupH) / 2);
-  const dx = targetX0 - minX;
-  const dy = targetY0 - minY;
+  const fullDx = targetX0 - minX;
+  const fullDy = targetY0 - minY;
 
-  if (dx === 0 && dy === 0) return placements;
+  if (fullDx === 0 && fullDy === 0) return placements;
 
-  for (const p of placements) {
-    const nx = p.cx + dx;
-    const ny = p.cy + dy;
-    if (nx < 0 || ny < 0 || nx + p.mask.w > pw || ny + p.mask.h > ph) {
-      return placements;
+  const tryShift = (dx: number, dy: number): InternalPlacement[] | null => {
+    if (dx === 0 && dy === 0) return null;
+    for (const p of placements) {
+      const nx = p.cx + dx;
+      const ny = p.cy + dy;
+      if (nx < 0 || ny < 0 || nx + p.mask.w > pw || ny + p.mask.h > ph) {
+        return null;
+      }
+      if (board?.hasStaticForbidden && !board.fitsStaticOnly(p.mask, nx, ny)) {
+        return null;
+      }
     }
-  }
+    return placements.map((p) => ({ ...p, cx: p.cx + dx, cy: p.cy + dy }));
+  };
 
-  return placements.map((p) => ({ ...p, cx: p.cx + dx, cy: p.cy + dy }));
+  return (
+    tryShift(fullDx, fullDy) ||
+    tryShift(fullDx, 0) ||
+    tryShift(0, fullDy) ||
+    placements
+  );
 }
 
 function computeShapeSignature(g: ModelGrid, areaCells: number): string {
@@ -2064,7 +2352,8 @@ export function packJigsaw(
     };
   });
 
-  const board = new PlateBoard(pw, ph, cell, gap);
+  const excl = rasterizeExclusionZones(options.exclusionZones, pw, ph, cell, margin, 0.5);
+  const board = new PlateBoard(pw, ph, cell, gap, excl.bits, excl.hasAny);
   const isFree = angleMode === "free";
   const mainAngles = isFree ? ANGLES_24 : ORTHOGONAL_ANGLES;
   const fastAngles = isFree ? ANGLES_18 : ORTHOGONAL_ANGLES;
@@ -2172,7 +2461,12 @@ export function packJigsaw(
       for (let qi = 0; qi < run.queue.length; qi++) {
         const piece = run.queue[qi];
         let angList = run.angles;
-        if (qi === 0 && placements.length === 0 && run.seedAngle !== undefined) {
+        if (
+          qi === 0 &&
+          placements.length === 0 &&
+          !board.hasStaticForbidden &&
+          run.seedAngle !== undefined
+        ) {
           const sAng = isFree ? run.seedAngle : run.seedAngle % 90 === 0 ? run.seedAngle : 0;
           const m = getOrBuildMask(piece, sAng);
           if (m.w <= pw && m.h <= ph) angList = [sAng];
@@ -2360,7 +2654,7 @@ export function packJigsaw(
   }
 
   const finalPlacements = centerResult
-    ? centerPlacements(best.placements, pw, ph)
+    ? centerPlacements(best.placements, pw, ph, board)
     : best.placements;
 
   const plateArea = plateW * plateD;
@@ -2480,11 +2774,17 @@ export function checkPlateCollisions(
   plateW: number,
   plateD: number,
   gapMm: number,
-  marginMm: number
+  marginMm: number,
+  exclusionZones: PlateExclusionZone[] = []
 ): CollisionReport {
   const collidingIds = new Set<string>();
   const outOfBoundsIds = new Set<string>();
+  const excludedIds = new Set<string>();
   const tol = 0.25;
+
+  const zoneInfos = exclusionZones
+    .filter((z) => (z.kind === "circle" ? z.r > 0 : z.points.length > 0))
+    .map((zone) => ({ zone, bounds: getExclusionZoneBounds(zone, 0) }));
 
   const pieceBorders: Array<{
     id: string;
@@ -2631,9 +2931,68 @@ export function checkPlateCollisions(
     }
   }
 
+  // Checagem contra áreas bloqueadas desenhadas (pontos sem luz UV na chapa)
+  if (zoneInfos.length > 0) {
+    for (const p of placed) {
+      const pMinX = p.x;
+      const pMinY = p.y;
+      const pMaxX = p.x + p.placedW;
+      const pMaxY = p.y + p.placedD;
+
+      const overlappingZones = zoneInfos.filter(
+        ({ bounds }) =>
+          !(
+            pMaxX < bounds.minX ||
+            bounds.maxX < pMinX ||
+            pMaxY < bounds.minY ||
+            bounds.maxY < pMinY
+          )
+      );
+      if (overlappingZones.length === 0) continue;
+
+      let hitsExcluded = false;
+      if (p.pix && p.pix.cells.length > 0) {
+        const pix = p.pix;
+        for (let j = 0; j < pix.h && !hitsExcluded; j++) {
+          const wy = p.y + (j + 0.5) * pix.cell;
+          const row = j * pix.w;
+          for (let i = 0; i < pix.w; i++) {
+            if (!pix.cells[row + i]) continue;
+            const wx = p.x + (i + 0.5) * pix.cell;
+            for (let z = 0; z < overlappingZones.length; z++) {
+              if (isPointInExclusionZone(wx, wy, overlappingZones[z].zone, 0)) {
+                hitsExcluded = true;
+                break;
+              }
+            }
+            if (hitsExcluded) break;
+          }
+        }
+      } else {
+        const step = 1.0;
+        for (let wy = pMinY; wy <= pMaxY && !hitsExcluded; wy += step) {
+          for (let wx = pMinX; wx <= pMaxX; wx += step) {
+            for (let z = 0; z < overlappingZones.length; z++) {
+              if (isPointInExclusionZone(wx, wy, overlappingZones[z].zone, 0)) {
+                hitsExcluded = true;
+                break;
+              }
+            }
+            if (hitsExcluded) break;
+          }
+        }
+      }
+
+      if (hitsExcluded) {
+        excludedIds.add(p.id);
+      }
+    }
+  }
+
   return {
     collidingIds,
     outOfBoundsIds,
+    excludedIds,
     minClearanceMm: Number.isFinite(minClearanceSq) ? round1(Math.sqrt(minClearanceSq)) : Infinity,
   };
 }

@@ -11,9 +11,11 @@ import {
   packJigsaw,
   packMultiPlate,
   checkPlateCollisions,
+  shouldAutoFillStroke,
   JIGSAW_PRESETS,
   type JigsawItem,
   type JigsawResult,
+  type PlateExclusionZone,
 } from "../src/lib/plate-nesting-engine";
 
 // Gera uma malha STL binária de arcada odontológica em ferradura (formato U curvo realista)
@@ -544,5 +546,114 @@ describe("packJigsaw — motor de montagem quebra-cabeça", () => {
     expect(jigsaw.placed.length).toBe(12);
     expect(jigsaw.placed.length).toBeGreaterThan(oldDefaults.placed.length);
     expect(jigsaw.placed.length).toBeGreaterThan(oldSameGap.placed.length);
+  });
+
+  it("evita 100% áreas bloqueadas sem luz UV desenhadas como círculo (inclusive após centralização)", async () => {
+    const stl = horseshoeArchStl({ width: 52, depth: 42, wall: 10 });
+    const parsed = await parseStlTriangles(stl);
+    const grid = rasterizeTriangles(parsed.positions, 0.5);
+
+    const items: JigsawItem[] = Array.from({ length: 5 }, (_, i) => ({
+      id: `uv${i + 1}`,
+      label: `UV${i + 1}`,
+      w: 52,
+      d: 42,
+      grid,
+    }));
+
+    // Ponto morto de LED/UV bem no centro da chapa Halot Sky (198×123 mm)
+    const deadZones: PlateExclusionZone[] = [
+      { id: "z1", kind: "circle", cx: 99, cy: 61.5, r: 22 },
+    ];
+
+    const res = packJigsaw(items, 198, 123, {
+      gap: 1.5,
+      margin: 1.0,
+      angleMode: "free",
+      centerResult: true,
+      exclusionZones: deadZones,
+    });
+
+    expect(res.placed.length).toBe(5);
+    const col = checkPlateCollisions(res.placed, 198, 123, 1.5, 1.0, deadZones);
+    expect(col.collidingIds.size).toBe(0);
+    expect(col.outOfBoundsIds.size).toBe(0);
+    expect(col.excludedIds.size).toBe(0);
+
+    // Se o usuário arrastar manualmente um modelo em cima do ponto morto, acusa excludedIds!
+    const draggedOntoDeadSpot = res.placed.map((p, idx) =>
+      idx === 0 ? { ...p, x: 99 - p.placedW / 2, y: 61.5 - p.placedD / 2 } : p
+    );
+    const badCol = checkPlateCollisions(
+      draggedOntoDeadSpot,
+      198,
+      123,
+      1.5,
+      1.0,
+      deadZones
+    );
+    expect(badCol.excludedIds.has(res.placed[0].id)).toBe(true);
+  });
+
+  it("preenche automaticamente círculo desenhado à mão livre e evita qualquer troquel cair dentro", () => {
+    // Usuário desenha um círculo à mão livre ao redor de (80, 60) com raio 24 mm
+    const loopPts: Array<[number, number]> = [];
+    for (let i = 0; i <= 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      loopPts.push([80 + Math.cos(a) * 24, 60 + Math.sin(a) * 24]);
+    }
+    expect(shouldAutoFillStroke(loopPts, 4)).toBe(true);
+
+    // Traço reto aberto NÃO deve ser preenchido como polígono
+    const straightLine: Array<[number, number]> = [
+      [10, 20],
+      [25, 20],
+      [40, 20],
+      [55, 20],
+      [70, 20],
+      [85, 20],
+      [100, 20],
+      [115, 20],
+    ];
+    expect(shouldAutoFillStroke(straightLine, 4)).toBe(false);
+
+    const deadLoop: PlateExclusionZone[] = [
+      {
+        id: "loop1",
+        kind: "stroke",
+        points: loopPts,
+        radius: 4,
+        filled: true,
+      },
+    ];
+
+    // Troquéis pequenos (16×16 mm) que caberiam dentro do círculo se o interior não fosse bloqueado!
+    const smallDie: ModelGrid = {
+      w: 32,
+      h: 32,
+      cells: new Uint8Array(32 * 32).fill(1),
+      minX: 0,
+      minY: 0,
+      cell: 0.5,
+    };
+    const items: JigsawItem[] = Array.from({ length: 14 }, (_, i) => ({
+      id: `d${i + 1}`,
+      label: `D${i + 1}`,
+      w: 16,
+      d: 16,
+      grid: smallDie,
+    }));
+
+    const multi = packMultiPlate(items, 198, 123, {
+      gap: 1.5,
+      margin: 1.0,
+      exclusionZones: deadLoop,
+    });
+    expect(multi.plates.length).toBeGreaterThanOrEqual(1);
+    for (const plate of multi.plates) {
+      const col = checkPlateCollisions(plate.placed, 198, 123, 1.5, 1.0, deadLoop);
+      expect(col.excludedIds.size).toBe(0);
+      expect(col.collidingIds.size).toBe(0);
+    }
   });
 });

@@ -4,8 +4,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { PlacedItem } from "@/lib/plate-nesting";
 import {
   checkPlateCollisions,
+  isPointInExclusionZone,
+  shouldAutoFillStroke,
   type CollisionReport,
+  type PlateExclusionZone,
 } from "@/lib/plate-nesting-engine";
+
+export type ExclusionDrawTool = "freehand" | "circle" | "eraser";
 import { PlateWebGLView } from "./PlateWebGLView";
 import {
   Lock,
@@ -117,6 +122,11 @@ export interface PlateCanvasProps {
   selectedIds: Set<string>;
   collisions: CollisionReport;
   maxModelZ: number;
+  exclusionZones: PlateExclusionZone[];
+  drawMode: boolean;
+  drawTool: ExclusionDrawTool;
+  drawBrushMm: number;
+  onExclusionZonesChange: (zones: PlateExclusionZone[]) => void;
   onSelectIds: (ids: string[]) => void;
   onMovePieces: (moves: Array<{ id: string; x: number; y: number }>) => void;
   onRotatePiece: (id: string, deltaDeg: number) => void;
@@ -142,6 +152,11 @@ export function PlateCanvas({
   selectedIds,
   collisions,
   maxModelZ,
+  exclusionZones,
+  drawMode,
+  drawTool,
+  drawBrushMm,
+  onExclusionZonesChange,
   onSelectIds,
   onMovePieces,
   onRotatePiece,
@@ -163,6 +178,20 @@ export function PlateCanvas({
   const liveCollisionRef = useRef<CollisionReport | null>(null);
   const lastCollisionCheckRef = useRef(0);
   const rafIdRef = useRef<number | null>(null);
+
+  // Desenho ao vivo de zonas sem luz UV no modo 2D
+  const liveDrawRef = useRef<{
+    tool: ExclusionDrawTool;
+    pointerId: number;
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    points: Array<[number, number]>;
+  } | null>(null);
+  const hoverDrawMmRef = useRef<{ x: number; y: number } | null>(null);
+  const exclusionZonesRef = useRef(exclusionZones);
+  exclusionZonesRef.current = exclusionZones;
 
   // Estado visual leve para cursor e HUD
   const [cursorStyle, setCursorStyle] = useState<"default" | "grab" | "grabbing" | "rotate">("default");
@@ -535,6 +564,164 @@ export function PlateCanvas({
 
     ctx.drawImage(bgCacheRef.current.canvas, 0, 0, logicalW, logicalH);
 
+    // Helper para desenhar áreas bloqueadas (pontos sem luz UV) na chapa 2D
+    const paintExclusionLayer = (pass: "fill" | "outline") => {
+      const draft = liveDrawRef.current;
+      const allZones: Array<{ zone: PlateExclusionZone; isDraft: boolean }> =
+        exclusionZones.map((z) => ({ zone: z, isDraft: false }));
+
+      if (draft && draft.tool === "circle") {
+        const r = Math.hypot(draft.curX - draft.startX, draft.curY - draft.startY);
+        allZones.push({
+          zone: {
+            id: "__draft__",
+            kind: "circle",
+            cx: draft.startX,
+            cy: draft.startY,
+            r: Math.max(1.5, r),
+          },
+          isDraft: true,
+        });
+      } else if (draft && draft.tool === "freehand" && draft.points.length > 0) {
+        allZones.push({
+          zone: {
+            id: "__draft__",
+            kind: "stroke",
+            points: draft.points,
+            radius: drawBrushMm,
+            filled: shouldAutoFillStroke(draft.points, drawBrushMm),
+          },
+          isDraft: true,
+        });
+      }
+
+      if (allZones.length === 0 && !(drawMode && pass === "outline" && hoverDrawMmRef.current)) {
+        return;
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ox, oy, drawW, drawH);
+      ctx.clip();
+
+      for (const { zone, isDraft } of allZones) {
+        if (zone.kind === "circle") {
+          const cx = ox + zone.cx * scale;
+          const cy = oy + zone.cy * scale;
+          const rPx = zone.r * scale;
+          if (pass === "fill") {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+            ctx.fillStyle = isDraft ? "rgba(244, 63, 94, 0.34)" : "rgba(244, 63, 94, 0.26)";
+            ctx.fill();
+            // Listras diagonais sutis indicando área sem UV
+            ctx.clip();
+            ctx.strokeStyle = "rgba(251, 113, 133, 0.28)";
+            ctx.lineWidth = 1.2;
+            const step = 9;
+            for (let d = -rPx * 2; d <= rPx * 2; d += step) {
+              ctx.beginPath();
+              ctx.moveTo(cx + d - rPx, cy - rPx);
+              ctx.lineTo(cx + d + rPx, cy + rPx);
+              ctx.stroke();
+            }
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+            ctx.strokeStyle = isDraft ? "#fda4af" : "rgba(251, 113, 133, 0.92)";
+            ctx.lineWidth = isDraft ? 2.2 : 1.8;
+            ctx.setLineDash([5, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            if (rPx >= 18) {
+              ctx.fillStyle = "rgba(255, 228, 230, 0.92)";
+              ctx.font = "bold 9px ui-sans-serif, system-ui, sans-serif";
+              ctx.textAlign = "center";
+              ctx.textBaseline = "middle";
+              ctx.fillText(
+                isDraft ? `Ø ${(zone.r * 2).toFixed(0)} mm` : "SEM UV",
+                cx,
+                cy
+              );
+            }
+            ctx.restore();
+          }
+        } else if (zone.points.length > 0) {
+          const pts = zone.points;
+          const radPx = Math.max(2, zone.radius * scale);
+          if (pass === "fill") {
+            ctx.save();
+            if (zone.filled && pts.length >= 3) {
+              ctx.beginPath();
+              ctx.moveTo(ox + pts[0][0] * scale, oy + pts[0][1] * scale);
+              for (let i = 1; i < pts.length; i++) {
+                ctx.lineTo(ox + pts[i][0] * scale, oy + pts[i][1] * scale);
+              }
+              ctx.closePath();
+              ctx.fillStyle = isDraft ? "rgba(244, 63, 94, 0.34)" : "rgba(244, 63, 94, 0.26)";
+              ctx.fill();
+            }
+            ctx.beginPath();
+            ctx.moveTo(ox + pts[0][0] * scale, oy + pts[0][1] * scale);
+            for (let i = 1; i < pts.length; i++) {
+              ctx.lineTo(ox + pts[i][0] * scale, oy + pts[i][1] * scale);
+            }
+            if (zone.filled && pts.length >= 3) ctx.closePath();
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.lineWidth = radPx * 2;
+            ctx.strokeStyle = isDraft ? "rgba(244, 63, 94, 0.36)" : "rgba(244, 63, 94, 0.30)";
+            ctx.stroke();
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(ox + pts[0][0] * scale, oy + pts[0][1] * scale);
+            for (let i = 1; i < pts.length; i++) {
+              ctx.lineTo(ox + pts[i][0] * scale, oy + pts[i][1] * scale);
+            }
+            if (zone.filled && pts.length >= 3) ctx.closePath();
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.strokeStyle = isDraft ? "#fda4af" : "rgba(251, 113, 133, 0.92)";
+            ctx.lineWidth = isDraft ? 2.2 : 1.6;
+            ctx.setLineDash([5, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
+        }
+      }
+
+      // Prévia do cursor do pincel ou borracha no modo Desenhar
+      if (pass === "outline" && drawMode && hoverDrawMmRef.current && !draft) {
+        const hp = hoverDrawMmRef.current;
+        const hx = ox + hp.x * scale;
+        const hy = oy + hp.y * scale;
+        const rPx =
+          drawTool === "eraser"
+            ? Math.max(6, drawBrushMm * 0.85 * scale)
+            : drawTool === "circle"
+            ? Math.max(5, drawBrushMm * scale)
+            : Math.max(4, drawBrushMm * scale);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(hx, hy, rPx, 0, Math.PI * 2);
+        ctx.strokeStyle = drawTool === "eraser" ? "#fbbf24" : "rgba(253, 164, 175, 0.9)";
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+    };
+
+    paintExclusionLayer("fill");
+
     // 2. Desenha sprites pré-renderizados (peças selecionadas/arrastadas desenhadas por último no topo!)
     const live = liveRef.current;
     const effCol = liveCollisionRef.current || collisions;
@@ -556,8 +743,9 @@ export function PlateCanvas({
       const isHovered = p.id === hoveredId;
       const isColliding = effCol.collidingIds.has(p.id);
       const isOob = effCol.outOfBoundsIds.has(p.id);
+      const isExcluded = effCol.excludedIds.has(p.id);
       const isLocked = lockedIds.has(p.id);
-      const hasError = isColliding || isOob;
+      const hasError = isColliding || isOob || isExcluded;
       const isLivePiece = Boolean(
         live && (live.mode === "move" ? live.moveIdSet.has(p.id) : live.id === p.id)
       );
@@ -731,8 +919,24 @@ export function PlateCanvas({
       }
     }
 
+    paintExclusionLayer("outline");
     badgeBoxesRef.current = newBadgeBoxes;
-  }, [plateW, plateD, margin, placed, displayLabelById, lockedIds, selectedIds, hoveredId, collisions, getOrBuildSprite]);
+  }, [
+    plateW,
+    plateD,
+    margin,
+    placed,
+    displayLabelById,
+    lockedIds,
+    selectedIds,
+    hoveredId,
+    collisions,
+    exclusionZones,
+    drawMode,
+    drawTool,
+    drawBrushMm,
+    getOrBuildSprite,
+  ]);
 
   const schedule2DRedraw = useCallback(() => {
     if (rafIdRef.current !== null) return;
@@ -835,12 +1039,56 @@ export function PlateCanvas({
   };
 
   // Pointer Events unificados para o editor 2D (mouse, trackpad e touch com Pointer Capture!)
+  const eraseZonesAtMm = useCallback(
+    (mmX: number, mmY: number) => {
+      const tol = Math.max(4, drawBrushMm * 0.65);
+      const cur = exclusionZonesRef.current;
+      const filtered = cur.filter((z) => !isPointInExclusionZone(mmX, mmY, z, tol));
+      if (filtered.length !== cur.length) {
+        onExclusionZonesChange(filtered);
+      }
+    },
+    [drawBrushMm, onExclusionZonesChange]
+  );
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
     const pt = clientTo2D(e.clientX, e.clientY);
     if (!pt) return;
+
+    // Modo Desenhar área sem luz UV (prioridade total sobre mover/selecionar modelos!)
+    if (drawMode && e.button === 0) {
+      const cx = Math.max(0, Math.min(plateW, Math.round(pt.mmX * 10) / 10));
+      const cy = Math.max(0, Math.min(plateD, Math.round(pt.mmY * 10) / 10));
+      canvas.setPointerCapture(e.pointerId);
+      if (drawTool === "eraser") {
+        liveDrawRef.current = {
+          tool: "eraser",
+          pointerId: e.pointerId,
+          startX: cx,
+          startY: cy,
+          curX: cx,
+          curY: cy,
+          points: [],
+        };
+        eraseZonesAtMm(cx, cy);
+      } else {
+        liveDrawRef.current = {
+          tool: drawTool,
+          pointerId: e.pointerId,
+          startX: cx,
+          startY: cy,
+          curX: cx,
+          curY: cy,
+          points: [[cx, cy]],
+        };
+      }
+      schedule2DRedraw();
+      return;
+    }
+
     const hit = hitTest2D(pt.lx, pt.ly, pt.mmX, pt.mmY);
 
     if (!hit) {
@@ -934,6 +1182,27 @@ export function PlateCanvas({
     const pt = clientTo2D(e.clientX, e.clientY);
     if (!pt) return;
 
+    if (drawMode) {
+      const cx = Math.max(0, Math.min(plateW, Math.round(pt.mmX * 10) / 10));
+      const cy = Math.max(0, Math.min(plateD, Math.round(pt.mmY * 10) / 10));
+      hoverDrawMmRef.current = { x: cx, y: cy };
+      const draft = liveDrawRef.current;
+      if (draft) {
+        draft.curX = cx;
+        draft.curY = cy;
+        if (draft.tool === "eraser") {
+          eraseZonesAtMm(cx, cy);
+        } else if (draft.tool === "freehand") {
+          const last = draft.points[draft.points.length - 1];
+          if (!last || Math.hypot(cx - last[0], cy - last[1]) >= 1.5) {
+            draft.points.push([cx, cy]);
+          }
+        }
+      }
+      schedule2DRedraw();
+      return;
+    }
+
     const live = liveRef.current;
     if (live) {
       if (live.mode === "move") {
@@ -951,7 +1220,14 @@ export function PlateCanvas({
             const o = live.origById.get(p.id);
             return o ? { ...p, x: o.x + live.dxMm, y: o.y + live.dyMm } : p;
           });
-          liveCollisionRef.current = checkPlateCollisions(previewPlaced, plateW, plateD, gap, margin);
+          liveCollisionRef.current = checkPlateCollisions(
+            previewPlaced,
+            plateW,
+            plateD,
+            gap,
+            margin,
+            exclusionZonesRef.current
+          );
         }
       } else {
         // Rotação 360° direta arrastando a alça circular (Shift trava de 15° em 15°)
@@ -981,6 +1257,40 @@ export function PlateCanvas({
 
   const finishInteraction = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
+    const draft = liveDrawRef.current;
+    if (draft) {
+      liveDrawRef.current = null;
+      try {
+        canvas?.releasePointerCapture(e.pointerId);
+      } catch {
+        //
+      }
+      if (draft.tool === "circle") {
+        const dragR = Math.hypot(draft.curX - draft.startX, draft.curY - draft.startY);
+        const finalR = Math.round((dragR >= 2.0 ? dragR : drawBrushMm) * 10) / 10;
+        const nextZone: PlateExclusionZone = {
+          id: crypto.randomUUID(),
+          kind: "circle",
+          cx: draft.startX,
+          cy: draft.startY,
+          r: finalR,
+        };
+        onExclusionZonesChange([...exclusionZonesRef.current, nextZone]);
+      } else if (draft.tool === "freehand" && draft.points.length > 0) {
+        const filled = shouldAutoFillStroke(draft.points, drawBrushMm);
+        const nextZone: PlateExclusionZone = {
+          id: crypto.randomUUID(),
+          kind: "stroke",
+          points: draft.points,
+          radius: drawBrushMm,
+          filled,
+        };
+        onExclusionZonesChange([...exclusionZonesRef.current, nextZone]);
+      }
+      schedule2DRedraw();
+      return;
+    }
+
     const live = liveRef.current;
     if (!live) return;
 
@@ -1045,9 +1355,13 @@ export function PlateCanvas({
   const allSelectedLocked =
     selectedList.length > 0 && selectedList.every((p) => lockedIds.has(p.id));
   const hasSelectedConflict = selectedList.some(
-    (p) => collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id)
+    (p) =>
+      collisions.collidingIds.has(p.id) ||
+      collisions.outOfBoundsIds.has(p.id) ||
+      collisions.excludedIds.has(p.id)
   );
   const hasSelectedOob = selectedList.some((p) => collisions.outOfBoundsIds.has(p.id));
+  const hasSelectedExcluded = selectedList.some((p) => collisions.excludedIds.has(p.id));
   const canTiltSelected = selectedList.some((p) => trianglesById.has(p.id));
   const selectedTitle =
     selectedList.length === 1
@@ -1056,14 +1370,15 @@ export function PlateCanvas({
         selectedList[0].label
       : `${selectedList.length} selecionados`;
 
-  const canvasCursorClass =
-    cursorStyle === "grabbing"
-      ? "cursor-grabbing"
-      : cursorStyle === "rotate"
-      ? "cursor-crosshair"
-      : cursorStyle === "grab"
-      ? "cursor-grab"
-      : "cursor-default";
+  const canvasCursorClass = drawMode
+    ? "cursor-crosshair"
+    : cursorStyle === "grabbing"
+    ? "cursor-grabbing"
+    : cursorStyle === "rotate"
+    ? "cursor-crosshair"
+    : cursorStyle === "grab"
+    ? "cursor-grab"
+    : "cursor-default";
 
   return (
     <div className="relative rounded-xl overflow-hidden border border-slate-800 bg-[#060a12] flex items-center justify-center min-h-[400px] sm:min-h-[500px]">
@@ -1080,6 +1395,11 @@ export function PlateCanvas({
           selectedIds={selectedIds}
           collisions={collisions}
           maxModelZ={maxModelZ}
+          exclusionZones={exclusionZones}
+          drawMode={drawMode}
+          drawTool={drawTool}
+          drawBrushMm={drawBrushMm}
+          onExclusionZonesChange={onExclusionZonesChange}
           onSelectIds={onSelectIds}
           onMovePieces={onMovePieces}
           onRotatePiece={onRotatePiece}
@@ -1094,6 +1414,10 @@ export function PlateCanvas({
             onPointerMove={handlePointerMove}
             onPointerUp={finishInteraction}
             onPointerCancel={finishInteraction}
+            onPointerLeave={() => {
+              hoverDrawMmRef.current = null;
+              if (drawMode) schedule2DRedraw();
+            }}
             onWheel={handleWheel}
             style={{ touchAction: "none" }}
             className={`w-full h-auto max-h-[540px] object-contain block select-none ${canvasCursorClass}`}
@@ -1104,7 +1428,7 @@ export function PlateCanvas({
       )}
 
       {/* Barra flutuante da seleção (1 ou vários modelos) */}
-      {selectedList.length > 0 && (
+      {selectedList.length > 0 && !drawMode && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 flex-wrap justify-center bg-slate-950/95 backdrop-blur-md border border-slate-700 px-3 py-1.5 rounded-2xl shadow-2xl text-[11px] max-w-[96%]">
           <span
             className="font-bold text-cyan-300 truncate max-w-[160px]"
@@ -1117,7 +1441,7 @@ export function PlateCanvas({
           {hasSelectedConflict && (
             <span className="flex items-center gap-1 text-rose-300 font-bold text-[10px]">
               <AlertTriangle className="w-3 h-3" />
-              {hasSelectedOob ? "Borda" : "Colisão"}
+              {hasSelectedExcluded ? "Sem UV" : hasSelectedOob ? "Borda" : "Colisão"}
             </span>
           )}
           <div className="h-3.5 w-px bg-slate-700 mx-0.5" />

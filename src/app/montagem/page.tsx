@@ -3,7 +3,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/shell";
-import { PlateCanvas, PLATE_COLORS } from "@/components/montagem/PlateCanvas";
+import {
+  PlateCanvas,
+  PLATE_COLORS,
+  type ExclusionDrawTool,
+} from "@/components/montagem/PlateCanvas";
 import {
   ThermalReceiptModal,
   type LinkedQueueBatchInfo,
@@ -34,6 +38,7 @@ import {
   type JigsawResult,
   type LockedPlacement,
   type MultiPlateResult,
+  type PlateExclusionZone,
 } from "@/lib/plate-nesting-engine";
 import { runNestingInWorker, type NestingRunHandle } from "@/lib/nesting-worker-client";
 import { savePendingMesh } from "@/lib/mesh-storage";
@@ -60,7 +65,6 @@ import {
   RotateCw,
   Clock,
   Send,
-  FileText,
   Sparkles,
   Layers,
   Compass,
@@ -74,7 +78,51 @@ import {
   Puzzle,
   Receipt,
   SlidersHorizontal,
+  Pencil,
+  Circle,
+  Eraser,
+  Undo2,
 } from "lucide-react";
+
+const UV_EXCLUSIONS_STORAGE_KEY = "odontoprint_uv_exclusions_v1";
+
+function loadSavedExclusionZones(storageKey: string): PlateExclusionZone[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(UV_EXCLUSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    const list = map?.[storageKey];
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (z): z is PlateExclusionZone =>
+        Boolean(z) &&
+        typeof z === "object" &&
+        (((z as PlateExclusionZone).kind === "circle" &&
+          typeof (z as { r?: unknown }).r === "number") ||
+          ((z as PlateExclusionZone).kind === "stroke" &&
+            Array.isArray((z as { points?: unknown }).points)))
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveExclusionZones(storageKey: string, zones: PlateExclusionZone[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    const raw = window.localStorage.getItem(UV_EXCLUSIONS_STORAGE_KEY);
+    const map: Record<string, PlateExclusionZone[]> = raw ? JSON.parse(raw) : {};
+    if (zones.length === 0) {
+      delete map[storageKey];
+    } else {
+      map[storageKey] = zones;
+    }
+    window.localStorage.setItem(UV_EXCLUSIONS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignora erro de quota/storage privado
+  }
+}
 
 interface UploadModel {
   id: string;
@@ -139,6 +187,12 @@ export default function MontagemPage() {
   const [lockedById, setLockedById] = useState<Record<string, LockedPlacement>>({});
   const [showPlateSettings, setShowPlateSettings] = useState(false);
 
+  // Áreas bloqueadas sem luz UV desenhadas na chapa (salvas automaticamente por impressora!)
+  const [drawMode, setDrawMode] = useState(false);
+  const [drawTool, setDrawTool] = useState<ExclusionDrawTool>("freehand");
+  const [drawBrushMm, setDrawBrushMm] = useState<number>(8);
+  const [exclusionZones, setExclusionZones] = useState<PlateExclusionZone[]>([]);
+
   // Ações de exportação e fila
   const [knownClinics, setKnownClinics] = useState<string[]>([]);
   const [copied, setCopied] = useState(false);
@@ -175,6 +229,21 @@ export default function MontagemPage() {
     setPlateD(printer?.plate_depth_mm ? String(printer.plate_depth_mm) : "");
     setPlateH(printer?.plate_height_mm ? String(printer.plate_height_mm) : "");
   }, [printerId, printer?.plate_width_mm, printer?.plate_depth_mm, printer?.plate_height_mm]);
+
+  const exclusionStorageKey = printerId ? `printer:${printerId}` : `size:${effW}x${effD}`;
+
+  // Carrega automaticamente as áreas sem luz UV já desenhadas para a impressora ativa
+  useEffect(() => {
+    setExclusionZones(loadSavedExclusionZones(exclusionStorageKey));
+  }, [exclusionStorageKey]);
+
+  const handleExclusionZonesChange = useCallback(
+    (nextZones: PlateExclusionZone[]) => {
+      setExclusionZones(nextZones);
+      saveExclusionZones(exclusionStorageKey, nextZones);
+    },
+    [exclusionStorageKey]
+  );
 
   // Importação unificada (usada tanto no clique quanto no arrastar-e-soltar)
   const addFiles = useCallback((list: FileList | File[] | null) => {
@@ -352,6 +421,7 @@ export default function MontagemPage() {
         angleMode,
         effort,
         centerResult: Object.keys(lockedById).length === 0,
+        exclusionZones,
         onProgress: (percent, stage) => {
           setPackProgress(percent);
           setPackStage(stage);
@@ -380,10 +450,10 @@ export default function MontagemPage() {
           setPacking(false);
         });
     },
-    [effW, effD, gap, margin, angleMode, buildJigsawItems, lockedById]
+    [effW, effD, gap, margin, angleMode, buildJigsawItems, lockedById, exclusionZones]
   );
 
-  // Dispara organização automática com debounce suave quando modelos ou medidas mudam
+  // Dispara organização automática com debounce suave quando modelos, medidas ou áreas sem UV mudam
   const packSignature = JSON.stringify([
     models.map((m) => [m.id, m.size, m.manualW, m.manualD, m.error]),
     effW,
@@ -391,6 +461,7 @@ export default function MontagemPage() {
     gap,
     margin,
     angleMode,
+    exclusionZones,
     repackNonce,
   ]);
 
@@ -430,17 +501,18 @@ export default function MontagemPage() {
     return map;
   }, [multiResult]);
 
-  // Detecção de colisões e borda em tempo real na mesa ativa
+  // Detecção de colisões, borda e áreas sem luz UV em tempo real na mesa ativa
   const collisions = useMemo(() => {
     if (!activePlate || activePlate.placed.length === 0) {
       return {
         collidingIds: new Set<string>(),
         outOfBoundsIds: new Set<string>(),
+        excludedIds: new Set<string>(),
         minClearanceMm: Infinity,
       };
     }
-    return checkPlateCollisions(activePlate.placed, effW, effD, gap, margin);
-  }, [activePlate, effW, effD, gap, margin]);
+    return checkPlateCollisions(activePlate.placed, effW, effD, gap, margin, exclusionZones);
+  }, [activePlate, effW, effD, gap, margin, exclusionZones]);
 
   const lockedIdSet = useMemo(() => new Set(Object.keys(lockedById)), [lockedById]);
   const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -740,35 +812,45 @@ export default function MontagemPage() {
     [activePlate]
   );
 
-  // Centraliza manualmente o conjunto atual da mesa ativa
+  // Centraliza manualmente o conjunto atual da mesa ativa (respeitando áreas bloqueadas sem UV!)
   const handleCenterActivePlate = useCallback(() => {
+    if (!activePlate || activePlate.placed.length === 0) return;
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const p of activePlate.placed) {
+      if (p.x < minX) minX = p.x;
+      if (p.x + p.placedW > maxX) maxX = p.x + p.placedW;
+      if (p.y < minY) minY = p.y;
+      if (p.y + p.placedD > maxY) maxY = p.y + p.placedD;
+    }
+    const dx = Math.round(((effW - (maxX - minX)) / 2 - minX) * 10) / 10;
+    const dy = Math.round(((effD - (maxY - minY)) / 2 - minY) * 10) / 10;
+
+    const shifted = activePlate.placed.map((p) => ({
+      ...p,
+      x: Math.round((p.x + dx) * 10) / 10,
+      y: Math.round((p.y + dy) * 10) / 10,
+    }));
+
+    if (exclusionZones.length > 0) {
+      const check = checkPlateCollisions(shifted, effW, effD, gap, margin, exclusionZones);
+      if (check.excludedIds.size > 0) {
+        toast.warning("Centralização evitada para não encostar na área sem luz UV.");
+        return;
+      }
+    }
+
     setMultiResult((prev) => {
       if (!prev) return prev;
       const idx = Math.min(activePlateIdx, prev.plates.length - 1);
       const plate = prev.plates[idx];
-      if (!plate || plate.placed.length === 0) return prev;
-
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const p of plate.placed) {
-        if (p.x < minX) minX = p.x;
-        if (p.x + p.placedW > maxX) maxX = p.x + p.placedW;
-        if (p.y < minY) minY = p.y;
-        if (p.y + p.placedD > maxY) maxY = p.y + p.placedD;
-      }
-      const dx = Math.round(((effW - (maxX - minX)) / 2 - minX) * 10) / 10;
-      const dy = Math.round(((effD - (maxY - minY)) / 2 - minY) * 10) / 10;
-
-      const nextPlaced = plate.placed.map((p) => ({
-        ...p,
-        x: Math.round((p.x + dx) * 10) / 10,
-        y: Math.round((p.y + dy) * 10) / 10,
-      }));
+      if (!plate) return prev;
       const nextPlates = [...prev.plates];
-      nextPlates[idx] = { ...plate, placed: nextPlaced };
+      nextPlates[idx] = { ...plate, placed: shifted };
       return { ...prev, plates: nextPlates };
     });
     toast.success("Conjunto centralizado na chapa.");
-  }, [activePlateIdx, effW, effD]);
+  }, [activePlate, activePlateIdx, effW, effD, gap, margin, exclusionZones]);
 
   const applyPreset = (presetId: (typeof JIGSAW_PRESETS)[number]["id"]) => {
     const p = JIGSAW_PRESETS.find((x) => x.id === presetId);
@@ -814,7 +896,9 @@ export default function MontagemPage() {
   }, [maxZ]);
 
   const hasAnyConflict =
-    collisions.collidingIds.size > 0 || collisions.outOfBoundsIds.size > 0;
+    collisions.collidingIds.size > 0 ||
+    collisions.outOfBoundsIds.size > 0 ||
+    collisions.excludedIds.size > 0;
 
   const activePlateKey = useMemo(() => {
     if (!activePlate || activePlate.placed.length === 0) return "";
@@ -1738,6 +1822,28 @@ export default function MontagemPage() {
               <Button
                 size="sm"
                 variant="outline"
+                onClick={() => {
+                  setDrawMode((prev) => {
+                    const next = !prev;
+                    if (next) setSelectedIds([]);
+                    return next;
+                  });
+                }}
+                className={`rounded-full text-[11px] h-8 px-3 gap-1 font-bold transition ${
+                  drawMode
+                    ? "bg-rose-500 hover:bg-rose-400 border-rose-400 text-white shadow-sm"
+                    : exclusionZones.length > 0
+                    ? "border-rose-500/50 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
+                    : "border-rose-500/35 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
+                }`}
+                title="Desenhar áreas sem luz UV na chapa onde nenhum modelo deve ficar"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                Desenhar{exclusionZones.length > 0 ? ` (${exclusionZones.length})` : ""}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
                 onClick={() => executePacking("turbo", true)}
                 disabled={packing || models.length === 0}
                 className="rounded-full border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 text-[11px] h-8 px-3 gap-1 font-bold"
@@ -1769,6 +1875,112 @@ export default function MontagemPage() {
             </div>
           </div>
 
+          {/* Barra compacta do modo Desenhar (marcar pontos sem luz UV na chapa) */}
+          {drawMode && (
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-rose-950/35 border border-rose-500/40 rounded-xl px-3 py-2 text-[11px]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="font-bold text-rose-200 mr-1">Área sem UV:</span>
+                <button
+                  type="button"
+                  onClick={() => setDrawTool("freehand")}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold transition border ${
+                    drawTool === "freehand"
+                      ? "bg-rose-500 text-white border-rose-400"
+                      : "bg-slate-950/80 text-slate-300 border-slate-700 hover:text-white"
+                  }`}
+                  title="Desenhar livremente ou circular uma região"
+                >
+                  <Pencil className="w-3 h-3" />
+                  Livre
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawTool("circle")}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold transition border ${
+                    drawTool === "circle"
+                      ? "bg-rose-500 text-white border-rose-400"
+                      : "bg-slate-950/80 text-slate-300 border-slate-700 hover:text-white"
+                  }`}
+                  title="Clicar no centro e arrastar para marcar um círculo exato"
+                >
+                  <Circle className="w-3 h-3" />
+                  Círculo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawTool("eraser")}
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-full font-semibold transition border ${
+                    drawTool === "eraser"
+                      ? "bg-amber-500 text-slate-950 border-amber-400"
+                      : "bg-slate-950/80 text-slate-300 border-slate-700 hover:text-white"
+                  }`}
+                  title="Apagar áreas desenhadas"
+                >
+                  <Eraser className="w-3 h-3" />
+                  Borracha
+                </button>
+
+                {drawTool !== "eraser" && (
+                  <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-800 rounded-full p-0.5 ml-1">
+                    {[
+                      { label: "P", mm: 4 },
+                      { label: "M", mm: 8 },
+                      { label: "G", mm: 14 },
+                    ].map((sz) => (
+                      <button
+                        key={sz.label}
+                        type="button"
+                        onClick={() => setDrawBrushMm(sz.mm)}
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold transition ${
+                          drawBrushMm === sz.mm
+                            ? "bg-rose-500/30 text-rose-200"
+                            : "text-slate-400 hover:text-white"
+                        }`}
+                        title={`Espessura ${sz.mm} mm`}
+                      >
+                        {sz.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (exclusionZones.length === 0) return;
+                    handleExclusionZonesChange(exclusionZones.slice(0, -1));
+                  }}
+                  disabled={exclusionZones.length === 0}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950/80 border border-slate-700 text-slate-300 hover:text-white disabled:opacity-40 font-semibold transition"
+                  title="Desfazer último traço"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  Desfazer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExclusionZonesChange([])}
+                  disabled={exclusionZones.length === 0}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-950/80 border border-slate-700 text-slate-300 hover:text-rose-300 disabled:opacity-40 font-semibold transition"
+                  title="Limpar todas as áreas bloqueadas desta impressora"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Limpar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawMode(false)}
+                  className="flex items-center gap-1 px-3 py-1 rounded-full bg-white text-slate-950 hover:bg-slate-200 font-bold transition"
+                >
+                  <Check className="w-3 h-3" />
+                  Pronto
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Barra de progresso */}
           {packing && (
             <div className="space-y-1 bg-slate-950/70 border border-cyan-500/30 rounded-xl px-3 py-2">
@@ -1788,46 +2000,54 @@ export default function MontagemPage() {
             </div>
           )}
 
-          {!activePlate ? (
+          {!activePlate && !drawMode && exclusionZones.length === 0 ? (
             <div className="text-center py-12 text-xs text-slate-500 border border-dashed border-slate-800 rounded-xl bg-slate-950/30">
-              Adicione STLs acima para montar a mesa.
+              Adicione STLs acima para montar a mesa ou clique em Desenhar para marcar pontos sem UV.
             </div>
           ) : (
             <>
               {/* Faixa compacta de resumo */}
-              <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    {activePlate.placed.length} modelos
-                  </span>
-                  <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 font-semibold">
-                    {Math.round(activePlate.utilization * 100)}% área
-                  </span>
-                  {maxZ > 0 && (
-                    <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold">
-                      <Clock className="w-3 h-3 text-purple-400" />
-                      Fim {printEstimate.formattedCompletion} ({printEstimate.formattedDuration})
+              {activePlate && (
+                <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {activePlate.placed.length} modelos
                     </span>
-                  )}
+                    <span className="px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-200 font-semibold">
+                      {Math.round(activePlate.utilization * 100)}% área
+                    </span>
+                    {exclusionZones.length > 0 && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 font-bold">
+                        {exclusionZones.length} {exclusionZones.length === 1 ? "área sem UV" : "áreas sem UV"}
+                      </span>
+                    )}
+                    {maxZ > 0 && (
+                      <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold">
+                        <Clock className="w-3 h-3 text-purple-400" />
+                        Fim {printEstimate.formattedCompletion} ({printEstimate.formattedDuration})
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={copyMap}
+                    className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1 transition"
+                    title="Copiar lista da mesa"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copied ? "Copiado" : "Copiar"}
+                  </button>
                 </div>
+              )}
 
-                <button
-                  type="button"
-                  onClick={copyMap}
-                  className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1 transition"
-                  title="Copiar lista da mesa"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copied ? "Copiado" : "Copiar"}
-                </button>
-              </div>
-
-              {/* Alerta de colisão ou saída da borda */}
+              {/* Alerta de colisão, saída da borda ou invasão de área sem UV */}
               {hasAnyConflict && (
                 <div className="flex items-center gap-2 text-xs text-rose-200 bg-rose-950/60 border border-rose-500/40 rounded-xl px-3 py-2">
                   <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0" />
                   <span>
+                    {collisions.excludedIds.size > 0 && `${collisions.excludedIds.size} em área sem UV. `}
                     {collisions.collidingIds.size > 0 && `${collisions.collidingIds.size} encostando. `}
                     {collisions.outOfBoundsIds.size > 0 && `${collisions.outOfBoundsIds.size} fora da borda. `}
                     Ajuste as peças em vermelho ou clique em Reorganizar.
@@ -1839,7 +2059,7 @@ export default function MontagemPage() {
                 <div className="flex items-center gap-2 text-xs text-amber-200 bg-amber-950/40 border border-amber-500/40 rounded-xl px-3 py-2">
                   <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>
-                    Maior que a chapa ({effW}×{effD} mm):{" "}
+                    Sem espaço livre na chapa ({effW}×{effD} mm):{" "}
                     {multiResult.unplaceable.map((u) => labelById.get(u.id) || u.label).join(", ")}
                   </span>
                 </div>
@@ -1859,7 +2079,7 @@ export default function MontagemPage() {
                 plateD={effD}
                 gap={gap}
                 margin={margin}
-                placed={activePlate.placed}
+                placed={activePlate?.placed || []}
                 trianglesById={trianglesById.current}
                 displayLabelById={displayLabelById}
                 fullLabelById={fullLabelById}
@@ -1867,6 +2087,11 @@ export default function MontagemPage() {
                 selectedIds={selectedIdSet}
                 collisions={collisions}
                 maxModelZ={maxZ}
+                exclusionZones={exclusionZones}
+                drawMode={drawMode}
+                drawTool={drawTool}
+                drawBrushMm={drawBrushMm}
+                onExclusionZonesChange={handleExclusionZonesChange}
                 onSelectIds={setSelectedIds}
                 onMovePieces={handleMovePieces}
                 onRotatePiece={handleRotatePiece}
@@ -1877,12 +2102,15 @@ export default function MontagemPage() {
               />
 
               {/* Lista limpa dos modelos na mesa */}
+              {activePlate && activePlate.placed.length > 0 && (
               <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 text-[11px] text-slate-300">
                 {activePlate.placed.map((p, i) => {
                   const isSelected = selectedIdSet.has(p.id);
                   const isLocked = lockedIdSet.has(p.id);
                   const hasErr =
-                    collisions.collidingIds.has(p.id) || collisions.outOfBoundsIds.has(p.id);
+                    collisions.collidingIds.has(p.id) ||
+                    collisions.outOfBoundsIds.has(p.id) ||
+                    collisions.excludedIds.has(p.id);
                   const pillName = displayLabelById.get(p.id) || p.label;
                   const fullName = fullLabelById.get(p.id) || pillName;
                   return (
@@ -1940,6 +2168,7 @@ export default function MontagemPage() {
                   );
                 })}
               </ol>
+              )}
             </>
           )}
         </div>
