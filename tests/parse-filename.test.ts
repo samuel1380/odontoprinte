@@ -334,6 +334,12 @@ describe("parseFileName: leitura do nome do arquivo", () => {
     const rModel = parseFileName("OMB BSB_6295-RAYSSA-MENDES-16-modelbase.stl");
     expect(rModel.workType).toBeNull();
 
+    // Precedência: modelbase / troquel que mencionam "coroa" ou "carga" NÃO podem virar dente de resina
+    expect(parseFileName("ODC_6300 - JOAO--46-coroa-modelbase.stl").workType).toBeNull();
+    expect(parseFileName("CARGA_6264_MARIA_16_modelbase.stl").workType).toBeNull();
+    expect(parseFileName("PAC10_46_coroa_troquel.stl").workType).toBe("MODELO_COM_TROQUEL");
+    expect(parseFileName("OMB_6295-RAYSSA-16-modelgingiva.stl").workType).toBe("GENGIVA");
+
     expect(getWorkTypeBadgeInfo("CERAMICA_DE_CARGA").label).toBe("Carga Cerâmica");
   });
 });

@@ -175,14 +175,14 @@ export function ThermalReceiptModal({
     for (const p of placed) {
       const tris = trianglesById.get(p.id);
       if (!tris || tris.length < 9) continue;
-      out.set(
-        p.id,
-        renderToothAnatomyRgba(tris, {
-          size: THERMAL_TOOTH_PHOTO_PX,
-          mode: "thermal",
-          preset: cameraPreset,
-        })
-      );
+      const rendered = renderToothAnatomyRgba(tris, {
+        size: THERMAL_TOOTH_PHOTO_PX,
+        mode: "thermal",
+        preset: cameraPreset,
+      });
+      if (rendered.hasContent) {
+        out.set(p.id, rendered);
+      }
     }
     return out;
   }, [open, visualMode, trianglesById, placed, cameraPreset]);

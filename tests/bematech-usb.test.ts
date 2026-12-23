@@ -1,11 +1,13 @@
 import { describe, it, expect } from "vitest";
 import {
+  computeLandscapePhotosLayout,
   encodeEscPosRasterBands,
   encodeEscPosRasterPayload,
   SAFE_BAND_HEIGHT,
   THERMAL_BYTES_PER_ROW,
   THERMAL_DOTS_WIDTH,
 } from "@/lib/bematech-usb";
+import { THERMAL_TOOTH_PHOTO_PX } from "@/lib/plate-receipt";
 
 describe("bematech-usb — Impressão direta ESC/POS anti-overflow para Bematech MP-4200 TH", () => {
   it("empacota ESC @ limpo, bandas GS v 0 menores que 4 KB (24 linhas = 1.736 bytes) e avanço + guilhotina", () => {
@@ -63,5 +65,34 @@ describe("bematech-usb — Impressão direta ESC/POS anti-overflow para Bematech
 
     // Helper plano retorna [init, ...bands, footer]
     expect(encodeEscPosRasterPayload(rgba, width, height)).toHaveLength(5);
+  });
+
+  it("preserva foto 1:1 (160×160 dots) mesmo com observação preenchida e evita colisão no cabeçalho (1..6 dentes)", () => {
+    for (const count of [1, 2, 3, 4, 6]) {
+      for (const hasNotes of [false, true]) {
+        const lay = computeLandscapePhotosLayout({
+          pieceCount: count,
+          hasNotes,
+          includeQr: true,
+          showMap: false,
+          mapColW: 0,
+        });
+
+        // Foto dentro do cartão SEMPRE cabe 1:1 sem reamostrar o dithering Atkinson!
+        expect(lay.photoAvailH, `count=${count} notes=${hasNotes}`).toBeGreaterThanOrEqual(
+          THERMAL_TOOTH_PHOTO_PX
+        );
+        expect(lay.photoAvailW, `count=${count} notes=${hasNotes}`).toBeGreaterThanOrEqual(
+          THERMAL_TOOTH_PHOTO_PX
+        );
+
+        // Cartões nunca vazam da altura da bobina (576 dots)
+        const gridBottom = lay.gridStartY + lay.cardRows * lay.cardH + (lay.cardRows - 1) * lay.cardGap;
+        expect(gridBottom).toBeLessThanOrEqual(THERMAL_DOTS_WIDTH - lay.pad);
+
+        // Largura mínima evita colisão entre NOME DA IMPRESSORA, FIM HH:MM e metadados no cabeçalho
+        expect(lay.totalW).toBeGreaterThanOrEqual(780);
+      }
+    }
   });
 });

@@ -309,6 +309,23 @@ describe("plate-receipt — Comanda Térmica Bematech MP-4200 TH (80 mm)", () =>
         d: 14,
       })
     ).toBe(false);
+    // Mesmo se workType vier como COROA/CERAMICA_DE_CARGA, modelbase/troquel explícitos no nome vencem
+    expect(
+      isResinToothModel({
+        fileName: "ODC_6300 - JOAO--46-coroa-modelbase.stl",
+        workType: "COROA",
+        w: 55,
+        d: 48,
+      })
+    ).toBe(false);
+    expect(
+      isResinToothModel({
+        fileName: "PAC10_46_coroa_troquel.stl",
+        workType: "COROA",
+        w: 16,
+        d: 14,
+      })
+    ).toBe(false);
 
     // Badges de dente FDI
     expect(formatReceiptToothBadge("25", "SUP")).toBe("D25");
@@ -342,6 +359,21 @@ describe("plate-receipt — Comanda Térmica Bematech MP-4200 TH (80 mm)", () =>
       ["t1", { id: "t1", fileName: "JESSICA--25-crown_cad.stl", patient: "JESSICA", workType: "COROA" }],
     ]);
     expect(suggestReceiptVisualMode(mixedPlaced, mixedMeta)).toBe("both");
+
+    // Mesa 50/50 (2 modelos + 2 coroas) também deve sugerir "both" para não esconder a sombra dos modelos
+    const halfMixedPlaced = [
+      makePlaced("m1", "RAYSSA", 5, 5, 58, 48),
+      makePlaced("m2", "TELMA", 70, 5, 55, 45),
+      makePlaced("t1", "JESSICA", 130, 5, 8, 8),
+      makePlaced("t2", "FELIPE", 145, 5, 9, 10),
+    ];
+    const halfMixedMeta = new Map<string, ReceiptModelMeta>([
+      ["m1", { id: "m1", fileName: "RAYSSA-16-modelbase.stl", patient: "RAYSSA", workType: null }],
+      ["m2", { id: "m2", fileName: "TELMA-26-modelbase.stl", patient: "TELMA", workType: null }],
+      ["t1", { id: "t1", fileName: "JESSICA--25-crown_cad.stl", patient: "JESSICA", workType: "COROA" }],
+      ["t2", { id: "t2", fileName: "FELIPE--46-crown_cad.stl", patient: "FELIPE", workType: "COROA" }],
+    ]);
+    expect(suggestReceiptVisualMode(halfMixedPlaced, halfMixedMeta)).toBe("both");
   });
 
   it("gera comanda em modo 'photos' com cartões individuais de anatomia 3D (e fallback SEM 3D) e modo 'both' com mapa + fotos", () => {

@@ -225,6 +225,106 @@ function rotateCanvas90CW(src: HTMLCanvasElement): HTMLCanvasElement {
   return dst;
 }
 
+export interface LandscapePhotosLayout {
+  pad: number;
+  headerH: number;
+  bodyY: number;
+  bodyH: number;
+  notesStripH: number;
+  gridStartY: number;
+  cardRows: number;
+  cardCols: number;
+  cardW: number;
+  cardH: number;
+  cardGap: number;
+  headH: number;
+  footH: number;
+  innerPad: number;
+  photoAvailW: number;
+  photoAvailH: number;
+  photosAreaW: number;
+  photosGridW: number;
+  rightColW: number;
+  gap: number;
+  totalW: number;
+}
+
+/**
+ * Calcula a geometria exata da comanda térmica 80 mm DEITADA no modo Fotos 3D / Os dois,
+ * garantindo foto 1:1 (>= 160×160 dots) mesmo com observação preenchida e largura mínima
+ * confortável (>= 800 dots) para o cabeçalho jamais encostar no selo FIM HH:MM.
+ */
+export function computeLandscapePhotosLayout(params: {
+  pieceCount: number;
+  hasNotes: boolean;
+  includeQr: boolean;
+  showMap: boolean;
+  mapColW: number;
+}): LandscapePhotosLayout {
+  const H = THERMAL_DOTS_WIDTH; // 576 dots = 72 mm
+  const pad = params.hasNotes ? 8 : 10;
+  const headerH = params.hasNotes ? 68 : 74;
+  const bodyY = pad + headerH + 6;
+  const bodyH = H - bodyY - pad;
+  const notesStripH = params.hasNotes ? 20 : 0;
+  const gridAvailH = bodyH - notesStripH;
+
+  const count = Math.max(1, params.pieceCount);
+  const cardRows = count <= 2 ? 1 : 2;
+  const cardCols = Math.max(1, Math.ceil(count / cardRows));
+  const cardGap = cardRows === 2 && params.hasNotes ? 6 : 10;
+  const headH = cardRows === 2 && params.hasNotes ? 26 : 28;
+  const footH = cardRows === 2 && params.hasNotes ? 28 : 32;
+  const innerPad = 6;
+
+  const cardW = cardRows === 1 ? (count === 1 ? 300 : 256) : 214;
+  const cardH =
+    cardRows === 1
+      ? Math.min(268, gridAvailH)
+      : Math.floor((gridAvailH - cardGap) / 2);
+
+  const photoAvailW = cardW - innerPad * 2;
+  const photoAvailH = cardH - (headH + 4) - (footH + 2);
+
+  const rightColW = params.includeQr ? 224 : 188;
+  const gap = 14;
+  const photosGridW = cardCols * cardW + (cardCols - 1) * cardGap;
+
+  const fixedOutsideW =
+    pad + (params.showMap ? params.mapColW + gap : 0) + gap + rightColW + pad;
+  const minTotalW = 800;
+  const totalW = Math.max(minTotalW, fixedOutsideW + photosGridW);
+  const photosAreaW = totalW - fixedOutsideW;
+
+  const totalGridH = cardRows * cardH + (cardRows - 1) * cardGap;
+  const gridStartY =
+    bodyY + notesStripH + Math.max(0, Math.floor((gridAvailH - totalGridH) / 2));
+
+  return {
+    pad,
+    headerH,
+    bodyY,
+    bodyH,
+    notesStripH,
+    gridStartY,
+    cardRows,
+    cardCols,
+    cardW,
+    cardH,
+    cardGap,
+    headH,
+    footH,
+    innerPad,
+    photoAvailW,
+    photoAvailH,
+    photosAreaW,
+    photosGridW,
+    rightColW,
+    gap,
+    totalW,
+  };
+}
+
 /**
  * Desenha um cartão individual de dente de resina na comanda térmica 80 mm (203 dpi):
  * - Topo: checkbox ☐ + #N à esquerda, badge preto do dente FDI (ex.: D25 / 12-11-21) à direita.
@@ -238,7 +338,8 @@ function drawToothAnatomyCard(
   w: number,
   h: number,
   piece: FlatReceiptPiece,
-  thermalImg: RenderedToothImage | undefined
+  thermalImg: RenderedToothImage | undefined,
+  metrics?: { headH?: number; footH?: number; innerPad?: number }
 ) {
   ctx.fillStyle = "#ffffff";
   drawRoundedRect(ctx, x, y, w, h, 8);
@@ -247,28 +348,28 @@ function drawToothAnatomyCard(
   ctx.lineWidth = 2.6;
   ctx.stroke();
 
-  const innerPad = 7;
-  const headH = 30;
-  const footH = 34;
+  const innerPad = metrics?.innerPad ?? 6;
+  const headH = metrics?.headH ?? 28;
+  const footH = metrics?.footH ?? 32;
 
   // Cabeçalho do cartão: checkbox + #N + selo preto do dente FDI
-  const chkSize = 18;
-  const headMidY = y + 3 + headH / 2;
+  const chkSize = Math.min(18, headH - 8);
+  const headMidY = y + 2 + headH / 2;
   ctx.strokeStyle = "#000000";
   ctx.lineWidth = 2.4;
   ctx.strokeRect(x + innerPad, Math.round(headMidY - chkSize / 2), chkSize, chkSize);
 
   ctx.fillStyle = "#000000";
-  ctx.font = "900 19px Consolas, monospace";
+  ctx.font = `900 ${headH <= 26 ? 18 : 19}px Consolas, monospace`;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
   ctx.fillText(`#${piece.mapNumber}`, x + innerPad + chkSize + 5, headMidY + 1);
 
   const badge = formatReceiptToothBadge(piece.teeth, piece.arch);
   if (badge) {
-    ctx.font = "900 17px Arial, Helvetica, sans-serif";
+    ctx.font = `900 ${headH <= 26 ? 16 : 17}px Arial, Helvetica, sans-serif`;
     const badgeW = Math.min(w - 86, Math.max(46, Math.ceil(ctx.measureText(badge).width) + 14));
-    const badgeH = 24;
+    const badgeH = Math.min(24, headH - 4);
     const badgeX = x + w - innerPad - badgeW;
     const badgeY = Math.round(headMidY - badgeH / 2);
     ctx.fillStyle = "#000000";
@@ -297,7 +398,7 @@ function drawToothAnatomyCard(
   const imgX = Math.round(x + (w - drawSize) / 2);
   const imgY = Math.round(photoTopY + (availH - drawSize) / 2);
 
-  if (thermalImg) {
+  if (thermalImg && thermalImg.hasContent) {
     drawToothRgbaOnCanvas(ctx, thermalImg, imgX, imgY, drawSize, drawSize, false);
   } else {
     ctx.save();
@@ -325,13 +426,13 @@ function drawToothAnatomyCard(
   ctx.restore();
 
   ctx.fillStyle = "#000000";
-  ctx.font = "900 20px Arial, Helvetica, sans-serif";
+  ctx.font = `900 ${footH <= 28 ? 19 : 20}px Arial, Helvetica, sans-serif`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(
     compactPatientDisplayName(piece.patient),
     x + w / 2,
-    photoBottomY + footH / 2 + 2,
+    photoBottomY + footH / 2 + 1,
     w - innerPad * 2
   );
 }
@@ -342,37 +443,37 @@ function drawToothAnatomyCard(
  */
 async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTMLCanvasElement> {
   const H = THERMAL_DOTS_WIDTH; // 576 dots = 72 mm da bobina Bematech
-  const pad = 10;
-  const headerH = 74;
-  const bodyY = pad + headerH + 8;
-  const bodyH = H - bodyY - pad; // ~474 dots (~59 mm de altura útil!)
-
   const visualMode: ReceiptVisualMode = data.visualMode ?? "map";
   const showPhotos = visualMode === "photos" || visualMode === "both";
   const showMap = visualMode === "map" || visualMode === "both";
   const flatPieces = showPhotos ? flattenReceiptPieces(data.patientGroups) : [];
+  const hasNotes = Boolean(data.notes?.trim());
 
   // 1. Largura do Mapa Real da Mesa (quando ativo)
+  const baseBodyH = H - (10 + 74 + 8) - 10;
   const ratio = data.plateW > 0 && data.plateD > 0 ? data.plateW / data.plateD : 1.6;
   const mapColW = showMap
     ? Math.max(
         showPhotos ? 360 : 430,
-        Math.min(showPhotos ? 520 : 760, Math.round((bodyH - 36) * ratio) + 18)
+        Math.min(showPhotos ? 520 : 760, Math.round((baseBodyH - 36) * ratio) + 18)
       )
     : 0;
 
-  // 2A. Modo Fotos 3D: grade de cartões (1 linha p/ 1-2 dentes; 2 linhas p/ 3+ dentes, 160x160 1:1!)
-  const cardGap = 10;
-  const notesStripH = showPhotos && data.notes?.trim() ? 22 : 0;
-  const gridAvailH = bodyH - notesStripH;
-  const cardRows = flatPieces.length <= 2 ? 1 : 2;
-  const cardCols = showPhotos ? Math.max(1, Math.ceil(flatPieces.length / cardRows)) : 0;
-  const cardW = cardRows === 1 ? (flatPieces.length <= 1 ? 340 : 256) : 214;
-  const cardH =
-    cardRows === 1
-      ? Math.min(268, gridAvailH)
-      : Math.floor((gridAvailH - cardGap) / 2);
-  const photosTotalW = showPhotos ? cardCols * cardW + (cardCols - 1) * cardGap : 0;
+  // 2A. Modo Fotos 3D: layout calculado garantindo foto 1:1 (160×160) e cabeçalho sem colisão
+  const photosLayout = showPhotos
+    ? computeLandscapePhotosLayout({
+        pieceCount: flatPieces.length,
+        hasNotes,
+        includeQr: data.includeQrCode !== false,
+        showMap,
+        mapColW,
+      })
+    : null;
+
+  const pad = photosLayout ? photosLayout.pad : 10;
+  const headerH = photosLayout ? photosLayout.headerH : 74;
+  const bodyY = photosLayout ? photosLayout.bodyY : pad + headerH + 8;
+  const bodyH = photosLayout ? photosLayout.bodyH : H - bodyY - pad;
 
   // 2B. Modo Sombra ("map"): colunas de lista de Pacientes em fonte gigante
   const fewPatients = data.patientGroups.length <= 7;
@@ -384,17 +485,12 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   const patientsTotalW = !showPhotos ? patientCols * patColW + (patientCols - 1) * 14 : 0;
 
   // 3. Coluna direita: QR Code grande (212×212, >=4 dots/módulo) + Checklist compacto
-  const rightColW = data.includeQrCode !== false ? 224 : 188;
-
-  const gap = 14;
-  const middleW = showPhotos ? photosTotalW : patientsTotalW;
-  const totalW =
-    pad +
-    (showMap ? mapColW + gap : 0) +
-    middleW +
-    gap +
-    rightColW +
-    pad;
+  const rightColW = photosLayout ? photosLayout.rightColW : data.includeQrCode !== false ? 224 : 188;
+  const gap = photosLayout ? photosLayout.gap : 14;
+  const middleW = photosLayout ? photosLayout.photosAreaW : patientsTotalW;
+  const totalW = photosLayout
+    ? photosLayout.totalW
+    : pad + (showMap ? mapColW + gap : 0) + middleW + gap + rightColW + pad;
 
   const canvas = document.createElement("canvas");
   canvas.width = totalW;
@@ -433,9 +529,9 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   ctx.font = "900 23px Arial, Helvetica, sans-serif";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  const metaRightMaxW = Math.floor(totalW * 0.44);
+  const metaRightMaxW = Math.floor(totalW * 0.42);
   const metaMeasured = Math.min(metaRightMaxW, ctx.measureText(metaRightText).width);
-  ctx.fillText(metaRightText, rightCursor, pad + 38, metaRightMaxW);
+  ctx.fillText(metaRightText, rightCursor, pad + Math.floor(headerH / 2) + 1, metaRightMaxW);
   rightCursor -= metaMeasured + 16;
 
   // Selo branco de alto contraste exclusivo para o HORÁRIO DE FIM (só o horário!)
@@ -460,10 +556,10 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   ctx.fillStyle = "#ffffff";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  ctx.font = "900 38px Arial, Helvetica, sans-serif";
+  ctx.font = `900 ${headerH <= 68 ? 34 : 38}px Arial, Helvetica, sans-serif`;
   const printerTitle = data.printerName.toUpperCase();
-  const printerMaxW = Math.max(160, rightCursor - (pad + 16));
-  ctx.fillText(printerTitle, pad + 16, pad + 38, printerMaxW);
+  const printerMaxW = Math.max(40, rightCursor - (pad + 16));
+  ctx.fillText(printerTitle, pad + 16, pad + Math.floor(headerH / 2) + 1, printerMaxW);
 
   let cursorX = pad;
 
@@ -508,26 +604,37 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   // ZONA 2: CARTÕES COM FOTOS 3D DOS DENTES (modo photos/both) OU LISTA DE PACIENTES (modo map)
   // ============================================================================
   const midStartX = cursorX;
-  if (showPhotos) {
-    let gridTopY = bodyY;
+  if (showPhotos && photosLayout) {
     if (data.notes?.trim()) {
       ctx.fillStyle = "#000000";
-      ctx.font = "900 18px Arial, Helvetica, sans-serif";
+      ctx.font = "900 17px Arial, Helvetica, sans-serif";
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      ctx.fillText(`OBS: ${data.notes.trim()}`, midStartX, gridTopY, photosTotalW);
-      gridTopY += notesStripH;
+      ctx.fillText(`OBS: ${data.notes.trim()}`, midStartX, bodyY, photosLayout.photosAreaW);
     }
 
-    const totalGridH = cardRows * cardH + (cardRows - 1) * cardGap;
-    const startY = gridTopY + Math.max(0, Math.floor((gridAvailH - totalGridH) / 2));
+    const gridStartX =
+      midStartX + Math.max(0, Math.floor((photosLayout.photosAreaW - photosLayout.photosGridW) / 2));
 
     flatPieces.forEach((piece, idx) => {
-      const col = idx % cardCols;
-      const row = Math.floor(idx / cardCols);
-      const cx = midStartX + col * (cardW + cardGap);
-      const cy = startY + row * (cardH + cardGap);
-      drawToothAnatomyCard(ctx, cx, cy, cardW, cardH, piece, data.toothThermalById?.get(piece.id));
+      const col = idx % photosLayout.cardCols;
+      const row = Math.floor(idx / photosLayout.cardCols);
+      const cx = gridStartX + col * (photosLayout.cardW + photosLayout.cardGap);
+      const cy = photosLayout.gridStartY + row * (photosLayout.cardH + photosLayout.cardGap);
+      drawToothAnatomyCard(
+        ctx,
+        cx,
+        cy,
+        photosLayout.cardW,
+        photosLayout.cardH,
+        piece,
+        data.toothThermalById?.get(piece.id),
+        {
+          headH: photosLayout.headH,
+          footH: photosLayout.footH,
+          innerPad: photosLayout.innerPad,
+        }
+      );
     });
   } else {
     ctx.fillStyle = "#000000";

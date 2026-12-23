@@ -396,32 +396,31 @@ export function detectWorkType(normalized: string): string | null {
   if (has("ESTUDO")) return "MODELO_ESTUDO";
   if (has("PROTESE") || has("DENTADURA") || has("PROTOCOLO")) return "PROTOCOLO";
   if (has("ANTAGONISTA") || has("OPOSITOR") || has("OPONENTE")) return "ANTAGONISTA";
-  if (has("GENGIVA") || has("GENGIVAL") || has("MASCARA") || has("MASK")) return "GENGIVA";
+  if (has("GENGIVA") || has("GENGIVAL") || has("GINGIVA") || has("MASCARA") || has("MASK")) return "GENGIVA";
   if (has("MIORRELAXANTE") || has("PLACA") || has("BRUXISMO")) return "PLACA";
+  if (has("TROQUEL") || has("TROQUEIS") || has("COM TROQUEL")) return "MODELO_COM_TROQUEL";
+  if (has("MODELBASE")) return null;
   if (has("COROA") && has("IMPLANTE")) return "COROA_SOBRE_IMPLANTE";
-  if (has("COROA") && has("DENTE") && !has("TROQUEL")) return "COROA_SOBRE_DENTE";
+  if (has("COROA") && has("DENTE")) return "COROA_SOBRE_DENTE";
   if (has("COROA")) return "COROA";
   if (has("CERAMICA") || has("CARGA")) return "CERAMICA_DE_CARGA";
   if (
-    !has("MODELBASE") &&
-    !has("MODELGINGIVA") &&
-    (has("CROWN") ||
-      has("WAXUP") ||
-      has("INLAY") ||
-      has("ONLAY") ||
-      has("OVERLAY") ||
-      has("VENEER") ||
-      has("FACETA") ||
-      has("COPING") ||
-      has("PONTIC") ||
-      has("PONTICO") ||
-      has("PROVISORIO") ||
-      has("PROVISORIA") ||
-      has("BRIDGE"))
+    has("CROWN") ||
+    has("WAXUP") ||
+    has("INLAY") ||
+    has("ONLAY") ||
+    has("OVERLAY") ||
+    has("VENEER") ||
+    has("FACETA") ||
+    has("COPING") ||
+    has("PONTIC") ||
+    has("PONTICO") ||
+    has("PROVISORIO") ||
+    has("PROVISORIA") ||
+    has("BRIDGE")
   ) {
     return "COROA";
   }
-  if (has("TROQUEL") || has("TROQUEIS") || has("COM TROQUEL")) return "MODELO_COM_TROQUEL";
   return null;
 }
 

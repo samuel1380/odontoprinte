@@ -212,28 +212,53 @@ describe("tooth-anatomy-render — Renderizador 3D da anatomia de dentes de resi
     expect(diff34Flip).toBeGreaterThan(200);
   });
 
-  it("lida com segurança com malhas vazias, NaN, triângulos degenerados e malhas gigantes (>130k tris)", () => {
+  it("lida com segurança com malhas vazias, NaN, triângulos degenerados e malhas gigantes (>185k tris únicos sem pinholes)", () => {
     const empty = renderToothAnatomyRgba(new Float32Array(0), { size: 64, mode: "thermal" });
     expect(empty.width).toBe(64);
+    expect(empty.hasContent).toBe(false);
     expect(empty.rgba[0]).toBe(255);
 
     const bad = new Float32Array([NaN, 0, 0, 1, Infinity, 0, 0, 1, 0, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
     const badRes = renderToothAnatomyRgba(bad, { size: 64, mode: "grayscale" });
     expect(badRes.width).toBe(64);
+    expect(badRes.hasContent).toBe(false);
     expect(badRes.rgba[0]).toBe(255);
 
-    // Malha gigante simulada (135.000 triângulos) deve decimar e terminar rápido
-    const base = makeSyntheticCrown(9, 9, 8);
-    const baseTris = base.length / 9;
-    const huge = new Float32Array(135_000 * 9);
-    for (let t = 0; t < 135_000; t++) {
-      const src = (t % baseTris) * 9;
-      for (let k = 0; k < 9; k++) huge[t * 9 + k] = base[src + k];
+    // Malha densa única (>185.000 triângulos distintos em grade 305×305) deve decimar SEM deixar furos pretos no miolo
+    const gridN = 306; // 305 * 305 * 2 = 186.050 triângulos únicos!
+    const cells = gridN - 1;
+    const huge = new Float32Array(cells * cells * 2 * 9);
+    let o = 0;
+    const step = 10 / cells;
+    for (let gy = 0; gy < cells; gy++) {
+      for (let gx = 0; gx < cells; gx++) {
+        const x0 = gx * step;
+        const y0 = gy * step;
+        const x1 = x0 + step;
+        const y1 = y0 + step;
+        huge[o++] = x0; huge[o++] = y0; huge[o++] = 5;
+        huge[o++] = x1; huge[o++] = y0; huge[o++] = 5;
+        huge[o++] = x1; huge[o++] = y1; huge[o++] = 5;
+        huge[o++] = x0; huge[o++] = y0; huge[o++] = 5;
+        huge[o++] = x1; huge[o++] = y1; huge[o++] = 5;
+        huge[o++] = x0; huge[o++] = y1; huge[o++] = 5;
+      }
     }
     const t0 = performance.now();
-    const hugeRes = renderToothAnatomyRgba(huge, { size: 96, mode: "thermal" });
+    const hugeRes = renderToothAnatomyRgba(huge, { size: 96, mode: "grayscale", preset: "top" });
     const elapsed = performance.now() - t0;
     expect(hugeRes.width).toBe(96);
+    expect(hugeRes.hasContent).toBe(true);
     expect(elapsed).toBeLessThan(2000);
+
+    // No miolo da placa plana sólida, nenhum pixel pode virar pinhole de fundo branco (255) ou contorno falso (<=20)
+    let badInterior = 0;
+    for (let y = 32; y < 64; y++) {
+      for (let x = 32; x < 64; x++) {
+        const v = hugeRes.rgba[(y * 96 + x) * 4];
+        if (v === 255 || v <= 20) badInterior++;
+      }
+    }
+    expect(badInterior).toBe(0);
   });
 });

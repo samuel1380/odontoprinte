@@ -24,6 +24,8 @@ export interface RenderedToothImage {
   width: number;
   height: number;
   rgba: Uint8ClampedArray;
+  /** `true` quando ao menos um pixel válido da malha foi rasterizado (`false` em malhas vazias/degeneradas). */
+  hasContent: boolean;
 }
 
 export const TOOTH_CAMERA_PRESETS: Record<
@@ -35,7 +37,7 @@ export const TOOTH_CAMERA_PRESETS: Record<
   flipped34: { label: "Invertido", azimuthDeg: 214, elevationDeg: -42 },
 };
 
-const MAX_RENDER_TRIANGLES = 120_000;
+const MAX_RENDER_TRIANGLES = 180_000;
 
 function makeWhiteRgba(size: number): Uint8ClampedArray {
   const rgba = new Uint8ClampedArray(size * size * 4);
@@ -150,7 +152,7 @@ export function renderToothAnatomyRgba(
 
   const totalTris = Math.floor(positions.length / 9);
   if (totalTris === 0) {
-    return { width: size, height: size, rgba: makeWhiteRgba(size) };
+    return { width: size, height: size, rgba: makeWhiteRgba(size), hasContent: false };
   }
 
   const triStep = totalTris > MAX_RENDER_TRIANGLES ? Math.ceil(totalTris / MAX_RENDER_TRIANGLES) : 1;
@@ -195,7 +197,7 @@ export function renderToothAnatomyRgba(
   const spanV = maxV - minV;
   const maxSpan = Math.max(spanU, spanV);
   if (!Number.isFinite(maxSpan) || maxSpan < 1e-5) {
-    return { width: size, height: size, rgba: makeWhiteRgba(size) };
+    return { width: size, height: size, rgba: makeWhiteRgba(size), hasContent: false };
   }
 
   const spanW = Math.max(1e-4, maxW - minW);
@@ -318,6 +320,7 @@ export function renderToothAnatomyRgba(
     const spec = Math.pow(ndh, 22) * 0.28;
     const baseLit = (0.17 + 0.65 * diff1 + 0.20 * diff2 + spec) * faceGain;
 
+    let hitAny = false;
     for (let py = minPy; py <= maxPy; py++) {
       const cyP = py + 0.5;
       const row = py * size;
@@ -330,6 +333,7 @@ export function renderToothAnatomyRgba(
         const b2 = 1 - b0 - b1;
         if (b2 < -1e-4) continue;
 
+        hitAny = true;
         const wz = b0 * w0 + b1 * w1 + b2 * w2;
         const idx = row + px;
         if (wz <= zBuf[idx]) continue;
@@ -345,17 +349,83 @@ export function renderToothAnatomyRgba(
         lumaBuf[idx] = lit * 255;
       }
     }
+
+    // Em malhas decimadas densas (>180k tris), triângulos sub-pixel que caíram entre centros de pixel
+    // fazem splatting no pixel do centroide para manter a superfície sólida sem micro-furos.
+    if (!hitAny && triStep > 1) {
+      const cpx = Math.floor((sx0 + sx1 + sx2) / 3);
+      const cpy = Math.floor((sy0 + sy1 + sy2) / 3);
+      if (cpx >= 0 && cpx < size && cpy >= 0 && cpy < size) {
+        const wz = (w0 + w1 + w2) / 3;
+        const idx = cpy * size + cpx;
+        if (wz > zBuf[idx]) {
+          zBuf[idx] = wz;
+          mask[idx] = 1;
+          nxBuf[idx] = nx;
+          nyBuf[idx] = ny;
+          nzBuf[idx] = nz;
+          const normDepth = (wz - minW) / spanW;
+          const lit = Math.min(1, baseLit * (0.82 + 0.22 * normDepth));
+          lumaBuf[idx] = lit * 255;
+        }
+      }
+    }
+  }
+
+  // Quando houve decimação (malha > 180k triângulos), fecha micro-furos (pinholes) internos de 1 px
+  // antes de calcular o contorno para evitar pontilhado preto falso no miolo da peça.
+  if (triStep > 1) {
+    const fillMask = new Uint8Array(mask);
+    for (let y = 1; y < size - 1; y++) {
+      const row = y * size;
+      for (let x = 1; x < size - 1; x++) {
+        const idx = row + x;
+        if (mask[idx]) continue;
+        const nL = mask[idx - 1];
+        const nR = mask[idx + 1];
+        const nU = mask[idx - size];
+        const nD = mask[idx + size];
+        const nbCount = nL + nR + nU + nD;
+        if (nbCount >= 3 || (nL && nR) || (nU && nD)) {
+          let sumZ = 0;
+          let sumL = 0;
+          let sumNx = 0;
+          let sumNy = 0;
+          let sumNz = 0;
+          const nbs = [idx - 1, idx + 1, idx - size, idx + size];
+          for (let k = 0; k < 4; k++) {
+            const nb = nbs[k];
+            if (!mask[nb]) continue;
+            sumZ += zBuf[nb];
+            sumL += lumaBuf[nb];
+            sumNx += nxBuf[nb];
+            sumNy += nyBuf[nb];
+            sumNz += nzBuf[nb];
+          }
+          fillMask[idx] = 1;
+          zBuf[idx] = sumZ / nbCount;
+          lumaBuf[idx] = sumL / nbCount;
+          const len = Math.hypot(sumNx, sumNy, sumNz) || 1;
+          nxBuf[idx] = sumNx / len;
+          nyBuf[idx] = sumNy / len;
+          nzBuf[idx] = sumNz / len;
+        }
+      }
+    }
+    mask.set(fillMask);
   }
 
   // Passo 3: contorno externo nítido + realce de sulcos/cristas + auto-contraste
   const outline = new Uint8Array(pixelCount);
   const innerSamples: number[] = [];
+  let foregroundCount = 0;
 
   for (let y = 0; y < size; y++) {
     const row = y * size;
     for (let x = 0; x < size; x++) {
       const idx = row + x;
       if (!mask[idx]) continue;
+      foregroundCount++;
 
       const isBorder =
         x === 0 ||
@@ -417,11 +487,16 @@ export function renderToothAnatomyRgba(
     }
   }
 
+  if (foregroundCount === 0) {
+    return { width: size, height: size, rgba: makeWhiteRgba(size), hasContent: false };
+  }
+
   if (mode === "thermal") {
     return {
       width: size,
       height: size,
       rgba: applyAtkinsonDitherToForeground(lumaBuf, mask, outline, size, size),
+      hasContent: true,
     };
   }
 
@@ -435,14 +510,14 @@ export function renderToothAnatomyRgba(
     rgba[p + 2] = v;
     rgba[p + 3] = 255;
   }
-  return { width: size, height: size, rgba };
+  return { width: size, height: size, rgba, hasContent: true };
 }
 
 /**
  * Converte um `RenderedToothImage` para PNG dataURL no navegador (usado na versão A4 e prévia).
  */
 export function renderedToothToDataUrl(img: RenderedToothImage): string | null {
-  if (typeof document === "undefined") return null;
+  if (typeof document === "undefined" || !img.hasContent) return null;
   const canvas = document.createElement("canvas");
   canvas.width = img.width;
   canvas.height = img.height;

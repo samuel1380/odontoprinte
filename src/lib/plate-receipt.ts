@@ -28,8 +28,8 @@ const RESIN_TOOTH_WORK_TYPES = new Set([
   "ELEMENTO_PROVISORIO",
 ]);
 
-const NON_TOOTH_FILE_RE =
-  /(MODELBASE|MODELGINGIVA|MODELO|GINGIVA|GENGIVA|PLACA|SPLINT|MIORRELAXANTE|ANTAGONIST|OPOSITOR|TROQUEL|DIES?\b|GUIA|SURGICAL|ALINHADOR|ALIGNER)/i;
+const EXPLICIT_NON_TOOTH_FILE_RE =
+  /(MODELBASE|MODELGINGIVA|GINGIVA|GENGIVA|PLACA|SPLINT|MIORRELAXANTE|ANTAGONIST|OPOSITOR|TROQUEL|DIES?\b|GUIA|SURGICAL|ALINHADOR|ALIGNER)/i;
 
 const RESIN_TOOTH_FILE_RE =
   /(CROWN|COROA|WAXUP|INLAY|ONLAY|OVERLAY|VENEER|FACETAS?|COPING|PONTIC|PONTICO|PROVISORI[OA]|CARGA|CERAMICA|BRIDGE)/i;
@@ -42,16 +42,19 @@ const RESIN_TOOTH_FILE_RE =
 export function isResinToothModel(
   meta: Pick<ReceiptModelMeta, "fileName" | "workType"> & { w?: number; d?: number }
 ): boolean {
-  const wt = (meta.workType || "").trim().toUpperCase();
-  if (RESIN_TOOTH_WORK_TYPES.has(wt)) return true;
-
   const normName = (meta.fileName || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toUpperCase();
 
-  if (NON_TOOTH_FILE_RE.test(normName)) return false;
+  // Sufixos explícitos de modelo/gengiva/placa/troquel têm precedência mesmo se o nome citar "coroa" ou "carga"
+  if (EXPLICIT_NON_TOOTH_FILE_RE.test(normName)) return false;
+
+  const wt = (meta.workType || "").trim().toUpperCase();
+  if (RESIN_TOOTH_WORK_TYPES.has(wt)) return true;
   if (RESIN_TOOTH_FILE_RE.test(normName)) return true;
+
+  if (/\bMODELO\b/.test(normName)) return false;
 
   if (
     wt === "MODELO_COM_TROQUEL" ||
@@ -106,7 +109,7 @@ export function suggestReceiptVisualMode(
     }
   }
   if (toothCount === 0) return "map";
-  if (toothCount * 2 >= placed.length) return "photos";
+  if (toothCount === placed.length) return "photos";
   return "both";
 }
 
