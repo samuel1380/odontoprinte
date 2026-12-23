@@ -12,6 +12,7 @@ import {
   ThermalReceiptModal,
   type LinkedQueueBatchInfo,
 } from "@/components/montagem/ThermalReceiptModal";
+import { isResinToothModel } from "@/lib/plate-receipt";
 import { OdontoPrintService } from "@/services/odontoprint-service";
 import type { PrinterWithStatus } from "@/types/domain";
 import {
@@ -330,11 +331,31 @@ export default function MontagemPage() {
           if (tris) {
             let positions = tris.positions;
             let currentSize = size;
-            // Assenta a base reta no plano Z=0 (rente à mesa)
-            const aligned = alignTroquelBaseToBed(positions);
-            if (aligned !== positions) {
-              positions = aligned;
-              currentSize = computePositionsDimensions(positions);
+            // Dentes de resina (coroas/facetas/waxup) não têm base plana de modelo:
+            // preservamos a orientação oclusal original do CAD (apenas encostando em Z=0).
+            const isTooth = isResinToothModel({
+              fileName: m.file.name,
+              workType: m.workType ?? null,
+              w: size.x,
+              d: size.y,
+            });
+            if (isTooth) {
+              let minZ = Infinity;
+              for (let i = 2; i < positions.length; i += 3) {
+                if (positions[i] < minZ) minZ = positions[i];
+              }
+              if (Number.isFinite(minZ) && minZ !== 0) {
+                const dropped = new Float32Array(positions);
+                for (let i = 2; i < dropped.length; i += 3) dropped[i] -= minZ;
+                positions = dropped;
+              }
+            } else {
+              // Assenta a base reta de modelos/troquéis no plano Z=0 (rente à mesa)
+              const aligned = alignTroquelBaseToBed(positions);
+              if (aligned !== positions) {
+                positions = aligned;
+                currentSize = computePositionsDimensions(positions);
+              }
             }
             trianglesById.current.set(m.id, positions);
             try {
@@ -2201,6 +2222,7 @@ export default function MontagemPage() {
           workType: m.workType,
         }))}
         displayLabelById={displayLabelById}
+        trianglesById={trianglesById.current}
         linkedBatch={activeLinkedBatch}
         onEnsureSentToQueue={() => sendActivePlateToQueue({ reuseExisting: true })}
       />

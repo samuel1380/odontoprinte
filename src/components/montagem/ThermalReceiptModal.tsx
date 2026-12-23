@@ -5,12 +5,24 @@ import type { PlacedItem } from "@/lib/plate-nesting";
 import {
   buildThermalReceiptHtml,
   compactPatientDisplayName,
+  flattenReceiptPieces,
+  formatReceiptToothBadge,
   groupPlateItemsByPatient,
   printReceiptHtml,
   renderMonochromePlateMapDataUrl,
+  suggestReceiptVisualMode,
+  THERMAL_TOOTH_PHOTO_PX,
   type ReceiptModelMeta,
+  type ReceiptVisualMode,
   type ThermalReceiptData,
 } from "@/lib/plate-receipt";
+import {
+  renderToothAnatomyDataUrl,
+  renderToothAnatomyRgba,
+  TOOTH_CAMERA_PRESETS,
+  type RenderedToothImage,
+  type ToothCameraPreset,
+} from "@/lib/tooth-anatomy-render";
 import {
   isWebSerialSupported,
   pickAnySerialPortAndPrint,
@@ -32,6 +44,8 @@ import {
   Usb,
   ScanLine,
   Send,
+  Camera,
+  LayoutGrid,
 } from "lucide-react";
 
 const LS_RESIN = "odontoprint:receipt_resin";
@@ -60,6 +74,7 @@ export interface ThermalReceiptModalProps {
   placed: PlacedItem[];
   modelsMeta: ReceiptModelMeta[];
   displayLabelById: Map<string, string>;
+  trianglesById?: Map<string, Float32Array>;
   linkedBatch?: LinkedQueueBatchInfo | null;
   onEnsureSentToQueue?: () => Promise<LinkedQueueBatchInfo | null>;
 }
@@ -81,11 +96,14 @@ export function ThermalReceiptModal({
   placed,
   modelsMeta,
   displayLabelById,
+  trianglesById,
   linkedBatch,
   onEnsureSentToQueue,
 }: ThermalReceiptModalProps) {
   const [paperFormat, setPaperFormat] = useState<"80mm" | "a4">("80mm");
   const [ticketOrientation, setTicketOrientation] = useState<"landscape" | "portrait">("landscape");
+  const [visualMode, setVisualMode] = useState<ReceiptVisualMode>("map");
+  const [cameraPreset, setCameraPreset] = useState<ToothCameraPreset>("occlusal34");
   const [includeQr, setIncludeQr] = useState<boolean>(true);
   const [autoSendToQueue, setAutoSendToQueue] = useState<boolean>(true);
   const [sendingQueueNow, setSendingQueueNow] = useState<boolean>(false);
@@ -136,9 +154,59 @@ export function ThermalReceiptModal({
     [placed, metaById, displayLabelById]
   );
 
+  const flatPieces = useMemo(() => flattenReceiptPieces(patientGroups), [patientGroups]);
+
+  const suggestedVisualMode = useMemo(
+    () => suggestReceiptVisualMode(placed, metaById),
+    [placed, metaById]
+  );
+
+  // Ao abrir o modal, seleciona automaticamente "Fotos 3D" para mesas de dentes de resina e "Sombra" para modelos
+  useEffect(() => {
+    if (open) {
+      setVisualMode(suggestedVisualMode);
+    }
+  }, [open, suggestedVisualMode]);
+
+  // Fotos 3D ditherizadas (160×160 1-bit) p/ impressora térmica Bematech 80 mm
+  const toothThermalById = useMemo(() => {
+    const out = new Map<string, RenderedToothImage>();
+    if (!open || visualMode === "map" || !trianglesById) return out;
+    for (const p of placed) {
+      const tris = trianglesById.get(p.id);
+      if (!tris || tris.length < 9) continue;
+      out.set(
+        p.id,
+        renderToothAnatomyRgba(tris, {
+          size: THERMAL_TOOTH_PHOTO_PX,
+          mode: "thermal",
+          preset: cameraPreset,
+        })
+      );
+    }
+    return out;
+  }, [open, visualMode, trianglesById, placed, cameraPreset]);
+
+  // Fotos 3D em cinza suave (240×240 PNG) p/ versão A4 e prévia em tela
+  const toothImageById = useMemo(() => {
+    const out = new Map<string, string>();
+    if (!open || visualMode === "map" || !trianglesById) return out;
+    for (const p of placed) {
+      const tris = trianglesById.get(p.id);
+      if (!tris || tris.length < 9) continue;
+      const url = renderToothAnatomyDataUrl(tris, {
+        size: 240,
+        mode: "grayscale",
+        preset: cameraPreset,
+      });
+      if (url) out.set(p.id, url);
+    }
+    return out;
+  }, [open, visualMode, trianglesById, placed, cameraPreset]);
+
   // Desenho da mesa em PNG p/ versão A4 e fallback
   const mapImageDataUrl = useMemo(() => {
-    if (!open || placed.length === 0) return null;
+    if (!open || placed.length === 0 || visualMode === "photos") return null;
     return renderMonochromePlateMapDataUrl({
       plateW,
       plateD,
@@ -148,7 +216,7 @@ export function ThermalReceiptModal({
       mapNumberById,
       rotateVertical: false,
     });
-  }, [open, plateW, plateD, margin, placed, displayLabelById, mapNumberById]);
+  }, [open, visualMode, plateW, plateD, margin, placed, displayLabelById, mapNumberById]);
 
   const siteOrigin =
     typeof window !== "undefined" ? window.location.origin : "https://odontoprint.app";
@@ -191,6 +259,9 @@ export function ThermalReceiptModal({
       mapNumberById,
       mapImageDataUrl,
       mapRotatedVertical: false,
+      visualMode,
+      toothImageById,
+      toothThermalById,
       ticketOrientation,
       paperFormat,
       includeQrCode: includeQr,
@@ -231,6 +302,9 @@ export function ThermalReceiptModal({
       mapNumberById,
       mapImageDataUrl,
       mapRotatedVertical: false,
+      visualMode,
+      toothImageById,
+      toothThermalById,
       ticketOrientation,
       paperFormat: "80mm",
       includeQrCode: includeQr,
@@ -278,6 +352,9 @@ export function ThermalReceiptModal({
     displayLabelById,
     mapNumberById,
     mapImageDataUrl,
+    visualMode,
+    toothImageById,
+    toothThermalById,
     ticketOrientation,
     includeQr,
     qrTargetUrl,
@@ -426,6 +503,74 @@ export function ThermalReceiptModal({
               </button>
             </div>
           )}
+
+          {/* Modo visual: Sombra da mesa vs. Fotos 3D da anatomia (dentes de resina) */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <span>Visual das peças</span>
+              {suggestedVisualMode !== "map" && (
+                <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 normal-case tracking-normal">
+                  Auto: Dentes 3D
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={() => setVisualMode("map")}
+                className={`flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-bold transition ${
+                  visualMode === "map"
+                    ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                    : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                }`}
+              >
+                <LayoutGrid className="w-3 h-3 shrink-0" />
+                Sombra
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisualMode("photos")}
+                className={`flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-bold transition ${
+                  visualMode === "photos"
+                    ? "bg-indigo-500/25 border-indigo-400 text-indigo-100"
+                    : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                }`}
+              >
+                <Camera className="w-3 h-3 shrink-0" />
+                Fotos 3D
+              </button>
+              <button
+                type="button"
+                onClick={() => setVisualMode("both")}
+                className={`flex items-center justify-center gap-1 px-2 py-1.5 rounded-xl border text-[11px] font-bold transition ${
+                  visualMode === "both"
+                    ? "bg-emerald-500/20 border-emerald-400 text-emerald-200"
+                    : "bg-slate-950 border-slate-800 text-slate-400 hover:text-white"
+                }`}
+              >
+                Os dois
+              </button>
+            </div>
+
+            {visualMode !== "map" && (
+              <div className="grid grid-cols-3 gap-1 pt-0.5">
+                {(Object.keys(TOOTH_CAMERA_PRESETS) as ToothCameraPreset[]).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setCameraPreset(key)}
+                    className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition ${
+                      cameraPreset === key
+                        ? "bg-slate-800 border-indigo-400/70 text-white"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {TOOTH_CAMERA_PRESETS[key].label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Resina + Operador */}
           <div className="grid grid-cols-2 gap-2">
@@ -627,30 +772,85 @@ export function ThermalReceiptModal({
                 </div>
               )}
 
-              {/* Lista resumida de pacientes com fonte bem grande */}
-              <div className="mt-2 divide-y divide-dotted divide-black">
-                {patientGroups.map((grp) => {
-                  const nums = grp.pieces.map((p) => p.mapNumber).join(",");
-                  return (
-                    <div
-                      key={grp.patient}
-                      className="py-1 flex items-center justify-between gap-2 text-sm font-black"
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="text-base leading-none">&#9744;</span>
-                        <span className="font-mono text-xs shrink-0">#{nums}</span>
-                        <span className="truncate">{compactPatientDisplayName(grp.patient)}</span>
+              {/* Lista resumida de pacientes (apenas no modo Sombra) */}
+              {visualMode === "map" && (
+                <div className="mt-2 divide-y divide-dotted divide-black">
+                  {patientGroups.map((grp) => {
+                    const nums = grp.pieces.map((p) => p.mapNumber).join(",");
+                    return (
+                      <div
+                        key={grp.patient}
+                        className="py-1 flex items-center justify-between gap-2 text-sm font-black"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="text-base leading-none">&#9744;</span>
+                          <span className="font-mono text-xs shrink-0">#{nums}</span>
+                          <span className="truncate">{compactPatientDisplayName(grp.patient)}</span>
+                        </div>
+                        <span className="bg-black text-white text-xs font-black px-2 py-0.5 rounded shrink-0">
+                          {grp.count > 1 ? `×${grp.count}` : "1"}
+                        </span>
                       </div>
-                      <span className="bg-black text-white text-xs font-black px-2 py-0.5 rounded shrink-0">
-                        {grp.count > 1 ? `×${grp.count}` : "1"}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Grade de cartões com foto 3D da anatomia (modos Fotos 3D e Os dois) */}
+              {visualMode !== "map" && flatPieces.length > 0 && (
+                <div
+                  className={`mt-2.5 grid gap-2 ${
+                    paperFormat === "80mm" ? "grid-cols-2" : "grid-cols-3"
+                  }`}
+                >
+                  {flatPieces.map((piece) => {
+                    const imgUrl = toothImageById.get(piece.id) || null;
+                    const badge = formatReceiptToothBadge(piece.teeth, piece.arch);
+                    return (
+                      <div
+                        key={piece.id}
+                        className="border-[1.5px] border-black rounded p-1.5 flex flex-col bg-white"
+                      >
+                        <div className="flex items-center justify-between gap-1 pb-1 border-b border-black">
+                          <span className="font-mono text-[11px] font-black">
+                            &#9744; #{piece.mapNumber}
+                          </span>
+                          {badge && (
+                            <span className="bg-black text-white text-[10px] font-black px-1.5 py-0.5 rounded leading-none">
+                              {badge}
+                            </span>
+                          )}
+                        </div>
+                        <div className="aspect-square w-full flex items-center justify-center my-1 bg-white overflow-hidden">
+                          {imgUrl ? (
+                            /* eslint-disable-next-line @next/next/no-img-element */
+                            <img
+                              src={imgUrl}
+                              alt={`Anatomia #${piece.mapNumber}`}
+                              className="w-full h-full object-contain block"
+                            />
+                          ) : (
+                            <div className="w-full h-full border border-dashed border-black flex items-center justify-center text-[10px] font-black">
+                              SEM 3D
+                            </div>
+                          )}
+                        </div>
+                        <div className="pt-1 border-t border-dotted border-black text-center text-[11px] font-black leading-tight truncate">
+                          {compactPatientDisplayName(piece.patient)}
+                        </div>
+                        {piece.orderCode && (
+                          <div className="text-center text-[9px] font-bold">
+                            OS {piece.orderCode}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Desenho real da mesa em P&B de alto contraste */}
-              {mapImageDataUrl && (
+              {visualMode !== "photos" && mapImageDataUrl && (
                 <div className="mt-2.5 border-[1.5px] border-black rounded p-1">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img

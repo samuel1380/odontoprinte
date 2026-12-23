@@ -406,8 +406,8 @@ export function renderToothAnatomyRgba(
     const pHigh = innerSamples[Math.floor(innerSamples.length * 0.96)];
     const range = pHigh - pLow;
     if (range > 8) {
-      const targetMin = mode === "thermal" ? 36 : 42;
-      const targetMax = mode === "thermal" ? 242 : 244;
+      const targetMin = mode === "thermal" ? 48 : 42;
+      const targetMax = mode === "thermal" ? 244 : 244;
       const scaleC = (targetMax - targetMin) / range;
       for (let i = 0; i < pixelCount; i++) {
         if (!mask[i] || outline[i]) continue;
