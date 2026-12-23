@@ -12,6 +12,10 @@
 import type { PlacedItem } from "./plate-nesting";
 import { getWorkTypeBadgeInfo } from "./parse-filename";
 import { generateQRCodeSvg } from "./qrcode";
+import type { RenderedToothImage } from "./tooth-anatomy-render";
+
+/** Resolução nativa 1:1 (dots = px) da foto 3D nos cartões da comanda térmica 203 dpi (20 × 20 mm). */
+export const THERMAL_TOOTH_PHOTO_PX = 160;
 
 export type ReceiptVisualMode = "map" | "photos" | "both";
 
@@ -178,6 +182,12 @@ export interface ThermalReceiptData {
   mapNumberById?: Map<string, number>;
   mapImageDataUrl: string | null;
   mapRotatedVertical: boolean;
+  /** "map" = sombra da mesa (modelos); "photos" = cartões com foto 3D da anatomia (dentes de resina); "both" = ambos */
+  visualMode?: ReceiptVisualMode;
+  /** Fotos 3D em tons de cinza (PNG dataURL) por id da peça — usadas no A4 e prévia. */
+  toothImageById?: Map<string, string>;
+  /** Bitmaps 3D 1-bit ditherizados por id da peça — usados 1:1 na térmica 80 mm (Bematech). */
+  toothThermalById?: Map<string, RenderedToothImage>;
   /** "landscape" = comanda deitada na bobina 80mm (padrão!); "portrait" = comanda em pé */
   ticketOrientation?: "landscape" | "portrait";
   paperFormat: "80mm" | "a4";
@@ -241,6 +251,25 @@ export function compactPatientDisplayName(raw: string): string {
   const combined = `${first} ${second}`;
   if (combined.length <= 18) return combined;
   return `${first} ${second.slice(0, Math.max(1, 16 - first.length))}.`;
+}
+
+export interface FlatReceiptPiece extends ReceiptPieceEntry {
+  patient: string;
+}
+
+/**
+ * Achata os grupos de pacientes em uma lista ordenada `#1..#N` de peças individuais,
+ * garantindo 1 cartão com foto 3D própria para cada dente físico impresso na mesa.
+ */
+export function flattenReceiptPieces(groups: ReceiptPatientGroup[]): FlatReceiptPiece[] {
+  const flat: FlatReceiptPiece[] = [];
+  for (const grp of groups) {
+    for (const piece of grp.pieces) {
+      flat.push({ ...piece, patient: grp.patient });
+    }
+  }
+  flat.sort((a, b) => a.mapNumber - b.mapNumber);
+  return flat;
 }
 
 /**
@@ -670,6 +699,38 @@ export function buildThermalReceiptHtml(
       ? `MESA ${data.plateIndex + 1}/${data.totalPlates}`
       : `MESA ${data.plateIndex + 1}`;
 
+  const visualMode: ReceiptVisualMode = data.visualMode ?? "map";
+  const showPhotos = visualMode === "photos" || visualMode === "both";
+  const showMap = visualMode === "map" || visualMode === "both";
+  const flatPieces = showPhotos ? flattenReceiptPieces(data.patientGroups) : [];
+
+  const toothCardsHtml = showPhotos
+    ? flatPieces
+        .map((piece) => {
+          const imgUrl = data.toothImageById?.get(piece.id) || null;
+          const badge = formatReceiptToothBadge(piece.teeth, piece.arch);
+          const osStr = piece.orderCode ? `OS ${piece.orderCode}` : "";
+          return `
+            <div class="tooth-card">
+              <div class="tooth-head">
+                <span class="tooth-num">&#9744; #${piece.mapNumber}</span>
+                ${badge ? `<span class="tooth-badge">${escapeHtml(badge)}</span>` : ""}
+              </div>
+              <div class="tooth-img-box">
+                ${
+                  imgUrl
+                    ? `<img class="tooth-img" src="${imgUrl}" alt="Anatomia #${piece.mapNumber}" />`
+                    : `<div class="tooth-empty">SEM 3D</div>`
+                }
+              </div>
+              <div class="tooth-pat">${escapeHtml(compactPatientDisplayName(piece.patient))}</div>
+              ${osStr ? `<div class="tooth-os">${escapeHtml(osStr)}</div>` : ""}
+            </div>
+          `;
+        })
+        .join("")
+    : "";
+
   const patientRowsHtml = data.patientGroups
     .map((grp) => {
       const nums = grp.pieces.map((p) => p.mapNumber).join(",");
@@ -781,6 +842,87 @@ export function buildThermalReceiptHtml(
       padding: 1mm;
     }
     .map-img { width: 100%; height: auto; display: block; image-rendering: crisp-edges; }
+    .tooth-grid {
+      margin-top: 2.5mm;
+      display: grid;
+      grid-template-columns: ${is80 ? "repeat(2, minmax(0, 1fr))" : "repeat(3, minmax(0, 1fr))"};
+      gap: ${is80 ? "1.6mm" : "3mm"};
+    }
+    .tooth-card {
+      border: 1.8px solid #000000;
+      border-radius: 1.6mm;
+      padding: ${is80 ? "1.2mm" : "2.2mm"};
+      background: #ffffff;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .tooth-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1mm;
+      border-bottom: 1px solid #000000;
+      padding-bottom: ${is80 ? "0.8mm" : "1.2mm"};
+      margin-bottom: ${is80 ? "1mm" : "1.4mm"};
+    }
+    .tooth-num {
+      font-family: Consolas, monospace;
+      font-size: ${is80 ? "8.5pt" : "10.5pt"};
+      font-weight: 900;
+    }
+    .tooth-badge {
+      background: #000000;
+      color: #ffffff;
+      padding: 0.3mm 1.5mm;
+      border-radius: 0.8mm;
+      font-size: ${is80 ? "8pt" : "10pt"};
+      font-weight: 900;
+      white-space: nowrap;
+    }
+    .tooth-img-box {
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+      overflow: hidden;
+    }
+    .tooth-img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .tooth-empty {
+      width: 100%;
+      height: 100%;
+      border: 1.2px dashed #000000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: ${is80 ? "8pt" : "10pt"};
+      font-weight: 900;
+    }
+    .tooth-pat {
+      margin-top: ${is80 ? "1mm" : "1.4mm"};
+      padding-top: ${is80 ? "0.6mm" : "1mm"};
+      border-top: 1px dotted #000000;
+      font-size: ${is80 ? "8.5pt" : "10.5pt"};
+      font-weight: 900;
+      text-align: center;
+      line-height: 1.15;
+      word-break: break-word;
+    }
+    .tooth-os {
+      font-size: ${is80 ? "7pt" : "8.5pt"};
+      font-weight: 700;
+      text-align: center;
+      margin-top: 0.4mm;
+    }
     .bottom-row {
       margin-top: 2mm;
       padding-top: 1.8mm;
@@ -820,10 +962,16 @@ export function buildThermalReceiptHtml(
 
     ${data.notes?.trim() ? `<div style="margin-top:1.5mm;border:1.5px solid #000;padding:1mm 1.8mm;font-weight:900;font-size:${is80 ? "9.5pt" : "11pt"};">OBS: ${escapeHtml(data.notes.trim())}</div>` : ""}
 
-    <div class="pat-list">${patientRowsHtml}</div>
+    ${!showPhotos ? `<div class="pat-list">${patientRowsHtml}</div>` : ""}
 
     ${
-      data.mapImageDataUrl
+      showPhotos && flatPieces.length > 0
+        ? `<div class="tooth-grid">${toothCardsHtml}</div>`
+        : ""
+    }
+
+    ${
+      showMap && data.mapImageDataUrl
         ? `<div class="map-wrap"><img class="map-img" src="${data.mapImageDataUrl}" alt="Desenho da mesa" /></div>`
         : ""
     }

@@ -3,6 +3,7 @@ import QRCode from "qrcode";
 import {
   buildThermalReceiptHtml,
   compactPatientDisplayName,
+  flattenReceiptPieces,
   formatReceiptToothBadge,
   groupPlateItemsByPatient,
   isResinToothModel,
@@ -341,5 +342,124 @@ describe("plate-receipt — Comanda Térmica Bematech MP-4200 TH (80 mm)", () =>
       ["t1", { id: "t1", fileName: "JESSICA--25-crown_cad.stl", patient: "JESSICA", workType: "COROA" }],
     ]);
     expect(suggestReceiptVisualMode(mixedPlaced, mixedMeta)).toBe("both");
+  });
+
+  it("gera comanda em modo 'photos' com cartões individuais de anatomia 3D (e fallback SEM 3D) e modo 'both' com mapa + fotos", () => {
+    const placed = [
+      makePlaced("t1", "FELIPE", 5, 5, 8.8, 10.0),
+      makePlaced("t2", "MARIA CLARA", 20, 5, 8.4, 11.1),
+      makePlaced("t3", "JHONATA", 35, 5, 13.5, 14.1),
+    ];
+    const metaById = new Map<string, ReceiptModelMeta>([
+      [
+        "t1",
+        {
+          id: "t1",
+          fileName: "ODC - PORTAL SHOPPING_6264 - FELIPE SANTOS--46-crown_cad.stl",
+          patient: "FELIPE SANTOS",
+          orderCode: "6264",
+          teeth: "46",
+          arch: "INF",
+          workType: "COROA",
+        },
+      ],
+      [
+        "t2",
+        {
+          id: "t2",
+          fileName: "INSTITUTO MAIS SORRISO_6315 - MARIA CLARA--46-crown_cad.stl",
+          patient: "MARIA CLARA",
+          orderCode: "6315",
+          teeth: "46",
+          arch: "INF",
+          workType: "COROA",
+        },
+      ],
+      [
+        "t3",
+        {
+          id: "t3",
+          fileName: "ODC -PLANALTINA_6248 - JHONATA <VIP>--12-11-21-waxup_slm_cad.stl",
+          patient: "JHONATA <VIP>",
+          orderCode: "6248",
+          teeth: "12-11-21",
+          arch: "SUP",
+          workType: "COROA",
+        },
+      ],
+    ]);
+    const displayLabelById = new Map<string, string>([
+      ["t1", "FELIPE"],
+      ["t2", "MARIA C."],
+      ["t3", "JHONATA"],
+    ]);
+    const { groups } = groupPlateItemsByPatient(placed, metaById, displayLabelById);
+
+    const flat = flattenReceiptPieces(groups);
+    expect(flat.map((p) => [p.mapNumber, p.patient, p.teeth])).toEqual([
+      [1, "FELIPE SANTOS", "46"],
+      [2, "MARIA CLARA", "46"],
+      [3, "JHONATA <VIP>", "12-11-21"],
+    ]);
+
+    const toothImageById = new Map<string, string>([
+      ["t1", "data:image/png;base64,FELIPE46"],
+      ["t3", "data:image/png;base64,JHONATA121121"],
+      // t2 propositalmente ausente -> deve renderizar fallback "SEM 3D"
+    ]);
+
+    const htmlPhotos = buildThermalReceiptHtml({
+      printedAt: new Date("2026-12-23T09:15:00-03:00"),
+      printerName: "HALOT SKY 2022",
+      plateW: 198,
+      plateD: 123,
+      plateIndex: 0,
+      totalPlates: 1,
+      utilizationPct: 8,
+      completionLabel: "10:40",
+      resin: "Carga Cerâmica",
+      totalPieces: 3,
+      patientGroups: groups,
+      mapImageDataUrl: "data:image/png;base64,MAPA_SOMBRA",
+      mapRotatedVertical: false,
+      paperFormat: "a4",
+      visualMode: "photos",
+      toothImageById,
+      includeQrCode: true,
+    });
+
+    expect(htmlPhotos).toContain("tooth-grid");
+    expect(htmlPhotos).toContain("data:image/png;base64,FELIPE46");
+    expect(htmlPhotos).toContain("data:image/png;base64,JHONATA121121");
+    expect(htmlPhotos).toContain("SEM 3D");
+    expect(htmlPhotos).toContain("D46");
+    expect(htmlPhotos).toContain("12-11-21");
+    expect(htmlPhotos).toContain("FELIPE SANTOS");
+    expect(htmlPhotos).toContain("MARIA CLARA");
+    expect(htmlPhotos).toContain("JHONATA &lt;VIP&gt;");
+    // Em modo "photos", a sombra da mesa NÃO aparece
+    expect(htmlPhotos).not.toContain("data:image/png;base64,MAPA_SOMBRA");
+
+    const htmlBoth = buildThermalReceiptHtml({
+      printedAt: new Date("2026-12-23T09:15:00-03:00"),
+      printerName: "HALOT SKY 2022",
+      plateW: 198,
+      plateD: 123,
+      plateIndex: 0,
+      totalPlates: 1,
+      utilizationPct: 8,
+      totalPieces: 3,
+      patientGroups: groups,
+      mapImageDataUrl: "data:image/png;base64,MAPA_SOMBRA",
+      mapRotatedVertical: false,
+      paperFormat: "a4",
+      visualMode: "both",
+      toothImageById,
+      includeQrCode: true,
+    });
+
+    expect(htmlBoth).toContain("tooth-grid");
+    expect(htmlBoth).toContain("data:image/png;base64,MAPA_SOMBRA");
+    expect(htmlBoth).toContain("data:image/png;base64,FELIPE46");
   });
 });

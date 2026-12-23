@@ -16,8 +16,14 @@
 import {
   compactPatientDisplayName,
   drawMonochromePlateMapOnCtx,
+  flattenReceiptPieces,
+  formatReceiptToothBadge,
+  THERMAL_TOOTH_PHOTO_PX,
+  type FlatReceiptPiece,
+  type ReceiptVisualMode,
   type ThermalReceiptData,
 } from "./plate-receipt";
+import { drawToothRgbaOnCanvas, type RenderedToothImage } from "./tooth-anatomy-render";
 import { generateQRCodeMatrix } from "./qrcode";
 
 /** Largura útil nativa da cabeça térmica 80 mm (Bematech MP-4200 TH: 72 mm × 8 dots/mm = 576 dots). */
@@ -220,8 +226,119 @@ function rotateCanvas90CW(src: HTMLCanvasElement): HTMLCanvasElement {
 }
 
 /**
+ * Desenha um cartão individual de dente de resina na comanda térmica 80 mm (203 dpi):
+ * - Topo: checkbox ☐ + #N à esquerda, badge preto do dente FDI (ex.: D25 / 12-11-21) à direita.
+ * - Centro: foto 3D da anatomia com dithering Atkinson 1:1 (sem borramento) ou fallback "SEM 3D".
+ * - Base: nome do paciente em fonte grande negrito para leitura instantânea.
+ */
+function drawToothAnatomyCard(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  piece: FlatReceiptPiece,
+  thermalImg: RenderedToothImage | undefined
+) {
+  ctx.fillStyle = "#ffffff";
+  drawRoundedRect(ctx, x, y, w, h, 8);
+  ctx.fill();
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  const innerPad = 7;
+  const headH = 30;
+  const footH = 34;
+
+  // Cabeçalho do cartão: checkbox + #N + selo preto do dente FDI
+  const chkSize = 18;
+  const headMidY = y + 3 + headH / 2;
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 2.4;
+  ctx.strokeRect(x + innerPad, Math.round(headMidY - chkSize / 2), chkSize, chkSize);
+
+  ctx.fillStyle = "#000000";
+  ctx.font = "900 19px Consolas, monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "middle";
+  ctx.fillText(`#${piece.mapNumber}`, x + innerPad + chkSize + 5, headMidY + 1);
+
+  const badge = formatReceiptToothBadge(piece.teeth, piece.arch);
+  if (badge) {
+    ctx.font = "900 17px Arial, Helvetica, sans-serif";
+    const badgeW = Math.min(w - 86, Math.max(46, Math.ceil(ctx.measureText(badge).width) + 14));
+    const badgeH = 24;
+    const badgeX = x + w - innerPad - badgeW;
+    const badgeY = Math.round(headMidY - badgeH / 2);
+    ctx.fillStyle = "#000000";
+    drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 5);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(badge, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1, badgeW - 6);
+  }
+
+  // Linha divisória fina abaixo do cabeçalho
+  const photoTopY = y + headH + 4;
+  ctx.fillStyle = "#000000";
+  ctx.fillRect(x + 4, photoTopY - 2, w - 8, 1.5);
+
+  // Área da foto 3D da anatomia (1:1 com THERMAL_TOOTH_PHOTO_PX quando couber)
+  const photoBottomY = y + h - footH - 2;
+  const availW = w - innerPad * 2;
+  const availH = Math.max(40, photoBottomY - photoTopY);
+  const maxSquare = Math.min(availW, availH);
+  const drawSize =
+    thermalImg && thermalImg.width <= maxSquare && thermalImg.height <= maxSquare
+      ? thermalImg.width
+      : maxSquare;
+  const imgX = Math.round(x + (w - drawSize) / 2);
+  const imgY = Math.round(photoTopY + (availH - drawSize) / 2);
+
+  if (thermalImg) {
+    drawToothRgbaOnCanvas(ctx, thermalImg, imgX, imgY, drawSize, drawSize, false);
+  } else {
+    ctx.save();
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeRect(imgX + 6, imgY + 6, drawSize - 12, drawSize - 12);
+    ctx.restore();
+    ctx.fillStyle = "#000000";
+    ctx.font = "900 18px Arial, Helvetica, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("SEM 3D", x + w / 2, photoTopY + availH / 2);
+  }
+
+  // Linha pontilhada + Nome do paciente em negrito grande na base do cartão
+  ctx.save();
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(x + 6, photoBottomY + 1);
+  ctx.lineTo(x + w - 6, photoBottomY + 1);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.fillStyle = "#000000";
+  ctx.font = "900 20px Arial, Helvetica, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(
+    compactPatientDisplayName(piece.patient),
+    x + w / 2,
+    photoBottomY + footH / 2 + 2,
+    w - innerPad * 2
+  );
+}
+
+/**
  * Renderiza o cartão horizontal ("DEITADA" — altura fixa 576 dots = 72 mm da bobina!)
- * com economia máxima de papel, fonte gigante e desenho da mesa em escala ~1:2!
+ * com economia máxima de papel, fonte gigante e desenho da mesa (ou fotos 3D dos dentes de resina!).
  */
 async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTMLCanvasElement> {
   const H = THERMAL_DOTS_WIDTH; // 576 dots = 72 mm da bobina Bematech
@@ -230,24 +347,54 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   const bodyY = pad + headerH + 8;
   const bodyH = H - bodyY - pad; // ~474 dots (~59 mm de altura útil!)
 
-  // 1. Largura do Mapa Real da Mesa (proporcional à chapa, grande e super legível!)
-  const ratio = data.plateW > 0 && data.plateD > 0 ? data.plateW / data.plateD : 1.6;
-  const mapColW = Math.max(430, Math.min(760, Math.round((bodyH - 36) * ratio) + 18));
+  const visualMode: ReceiptVisualMode = data.visualMode ?? "map";
+  const showPhotos = visualMode === "photos" || visualMode === "both";
+  const showMap = visualMode === "map" || visualMode === "both";
+  const flatPieces = showPhotos ? flattenReceiptPieces(data.patientGroups) : [];
 
-  // 2. Largura das colunas de Pacientes (fonte gigante 26–30px sem esmagar letras!)
+  // 1. Largura do Mapa Real da Mesa (quando ativo)
+  const ratio = data.plateW > 0 && data.plateD > 0 ? data.plateW / data.plateD : 1.6;
+  const mapColW = showMap
+    ? Math.max(
+        showPhotos ? 360 : 430,
+        Math.min(showPhotos ? 520 : 760, Math.round((bodyH - 36) * ratio) + 18)
+      )
+    : 0;
+
+  // 2A. Modo Fotos 3D: grade de cartões (1 linha p/ 1-2 dentes; 2 linhas p/ 3+ dentes, 160x160 1:1!)
+  const cardGap = 10;
+  const notesStripH = showPhotos && data.notes?.trim() ? 22 : 0;
+  const gridAvailH = bodyH - notesStripH;
+  const cardRows = flatPieces.length <= 2 ? 1 : 2;
+  const cardCols = showPhotos ? Math.max(1, Math.ceil(flatPieces.length / cardRows)) : 0;
+  const cardW = cardRows === 1 ? (flatPieces.length <= 1 ? 340 : 256) : 214;
+  const cardH =
+    cardRows === 1
+      ? Math.min(268, gridAvailH)
+      : Math.floor((gridAvailH - cardGap) / 2);
+  const photosTotalW = showPhotos ? cardCols * cardW + (cardCols - 1) * cardGap : 0;
+
+  // 2B. Modo Sombra ("map"): colunas de lista de Pacientes em fonte gigante
   const fewPatients = data.patientGroups.length <= 7;
   const rowH = fewPatients ? 52 : 42;
   const patFontPx = fewPatients ? 29 : 26;
   const maxRowsPerCol = Math.max(1, Math.floor((bodyH - 36) / rowH));
   const patientCols = Math.max(1, Math.ceil(data.patientGroups.length / maxRowsPerCol));
   const patColW = 385;
-  const patientsTotalW = patientCols * patColW + (patientCols - 1) * 14;
+  const patientsTotalW = !showPhotos ? patientCols * patColW + (patientCols - 1) * 14 : 0;
 
   // 3. Coluna direita: QR Code grande (212×212, >=4 dots/módulo) + Checklist compacto
   const rightColW = data.includeQrCode !== false ? 224 : 188;
 
   const gap = 14;
-  const totalW = pad + mapColW + gap + patientsTotalW + gap + rightColW + pad;
+  const middleW = showPhotos ? photosTotalW : patientsTotalW;
+  const totalW =
+    pad +
+    (showMap ? mapColW + gap : 0) +
+    middleW +
+    gap +
+    rightColW +
+    pad;
 
   const canvas = document.createElement("canvas");
   canvas.width = totalW;
@@ -286,7 +433,7 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   ctx.font = "900 23px Arial, Helvetica, sans-serif";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  const metaRightMaxW = Math.floor(totalW * 0.42);
+  const metaRightMaxW = Math.floor(totalW * 0.44);
   const metaMeasured = Math.min(metaRightMaxW, ctx.measureText(metaRightText).width);
   ctx.fillText(metaRightText, rightCursor, pad + 38, metaRightMaxW);
   rightCursor -= metaMeasured + 16;
@@ -318,124 +465,144 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   const printerMaxW = Math.max(160, rightCursor - (pad + 16));
   ctx.fillText(printerTitle, pad + 16, pad + 38, printerMaxW);
 
+  let cursorX = pad;
+
   // ============================================================================
-  // ZONA 1 (ESQUERDA): DESENHO REAL DA MESA DEITADO COM NOMES GIGANTES!
+  // ZONA 1 (OPCIONAL): DESENHO REAL DA MESA DEITADO COM NOMES GIGANTES!
   // ============================================================================
-  const mapX = pad;
-  if (data.placed && data.displayLabelById && data.mapNumberById) {
-    drawMonochromePlateMapOnCtx(ctx, {
-      x: mapX,
-      y: bodyY,
-      width: mapColW,
-      height: bodyH,
-      plateW: data.plateW,
-      plateD: data.plateD,
-      margin: data.margin ?? 1.5,
-      placed: data.placed,
-      displayLabelById: data.displayLabelById,
-      mapNumberById: data.mapNumberById,
-      rotateVertical: false, // Sempre deitada (horizontal natural!) na comanda deitada!
-    });
-  } else if (data.mapImageDataUrl) {
-    const mapImg = await loadImage(data.mapImageDataUrl);
-    if (mapImg) {
-      ctx.drawImage(mapImg, mapX, bodyY, mapColW, bodyH);
+  if (showMap) {
+    if (data.placed && data.displayLabelById && data.mapNumberById) {
+      drawMonochromePlateMapOnCtx(ctx, {
+        x: cursorX,
+        y: bodyY,
+        width: mapColW,
+        height: bodyH,
+        plateW: data.plateW,
+        plateD: data.plateD,
+        margin: data.margin ?? 1.5,
+        placed: data.placed,
+        displayLabelById: data.displayLabelById,
+        mapNumberById: data.mapNumberById,
+        rotateVertical: false, // Sempre deitada (horizontal natural!) na comanda deitada!
+      });
+    } else if (data.mapImageDataUrl) {
+      const mapImg = await loadImage(data.mapImageDataUrl);
+      if (mapImg) {
+        ctx.drawImage(mapImg, cursorX, bodyY, mapColW, bodyH);
+      }
     }
-  }
 
-  // Divisória vertical limpa
-  const div1X = mapX + mapColW + Math.floor(gap / 2);
-  ctx.strokeStyle = "#000000";
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.moveTo(div1X, bodyY);
-  ctx.lineTo(div1X, H - pad);
-  ctx.stroke();
-
-  // ============================================================================
-  // ZONA 2 (MEIO): LISTA RESUMIDA DE PACIENTES EM FONTE BEM GRANDE!
-  // ============================================================================
-  const patStartX = mapX + mapColW + gap;
-  ctx.fillStyle = "#000000";
-  ctx.textAlign = "left";
-  ctx.textBaseline = "top";
-  ctx.font = "900 21px Arial, Helvetica, sans-serif";
-  ctx.fillText(
-    `PACIENTES (${data.patientGroups.length})`,
-    patStartX,
-    bodyY
-  );
-  if (data.notes?.trim()) {
-    ctx.textAlign = "right";
-    ctx.font = "900 18px Arial, Helvetica, sans-serif";
-    ctx.fillText(
-      `OBS: ${data.notes.trim().slice(0, 26)}`,
-      patStartX + patientsTotalW,
-      bodyY + 2
-    );
-  }
-  ctx.fillRect(patStartX, bodyY + 26, patientsTotalW, 3);
-
-  const listTopY = bodyY + 34;
-
-  data.patientGroups.forEach((grp, idx) => {
-    const colIdx = Math.floor(idx / maxRowsPerCol);
-    const rowIdx = idx % maxRowsPerCol;
-    const cx = patStartX + colIdx * (patColW + 14);
-    const cy = listTopY + rowIdx * rowH;
-    const midY = cy + Math.floor(rowH / 2);
-
-    // Checkbox nítido 24×24
+    // Divisória vertical limpa
+    const div1X = cursorX + mapColW + Math.floor(gap / 2);
     ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 2.8;
-    ctx.strokeRect(cx, midY - 12, 24, 24);
-
-    // Números no mapa (#1,2)
-    const nums = grp.pieces.map((p) => p.mapNumber).join(",");
-    const numLabel = nums.length <= 5 ? `#${nums}` : `#${grp.pieces[0].mapNumber}+`;
-    ctx.fillStyle = "#000000";
-    ctx.font = "900 21px Consolas, monospace";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(numLabel, cx + 32, midY, 64);
-
-    // Selo preto compacto com quantidade (ex.: "×3" ou "1")
-    const qtyText = grp.count > 1 ? `×${grp.count}` : "1";
-    const qtyW = 46;
-    const qtyH = 30;
-    const qtyX = cx + patColW - qtyW;
-    ctx.fillStyle = "#000000";
-    drawRoundedRect(ctx, qtyX, midY - Math.floor(qtyH / 2), qtyW, qtyH, 6);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "900 21px Arial, Helvetica, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(qtyText, qtyX + qtyW / 2, midY + 1);
-
-    // NOME DO PACIENTE EM FONTE GIGANTE (26–29px NEGRITO, resumido sem esmagar letras!)
-    const nameX = cx + 102;
-    const nameMaxW = qtyX - nameX - 8;
-    ctx.fillStyle = "#000000";
-    ctx.font = `900 ${patFontPx}px Arial, Helvetica, sans-serif`;
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(compactPatientDisplayName(grp.patient), nameX, midY + 1, Math.max(100, nameMaxW));
-
-    // Linha pontilhada sutil separando pacientes
-    ctx.save();
-    ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 1.2;
-    ctx.setLineDash([3, 4]);
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(cx, cy + rowH - 2);
-    ctx.lineTo(cx + patColW, cy + rowH - 2);
+    ctx.moveTo(div1X, bodyY);
+    ctx.lineTo(div1X, H - pad);
     ctx.stroke();
-    ctx.restore();
-  });
+
+    cursorX += mapColW + gap;
+  }
+
+  // ============================================================================
+  // ZONA 2: CARTÕES COM FOTOS 3D DOS DENTES (modo photos/both) OU LISTA DE PACIENTES (modo map)
+  // ============================================================================
+  const midStartX = cursorX;
+  if (showPhotos) {
+    let gridTopY = bodyY;
+    if (data.notes?.trim()) {
+      ctx.fillStyle = "#000000";
+      ctx.font = "900 18px Arial, Helvetica, sans-serif";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(`OBS: ${data.notes.trim()}`, midStartX, gridTopY, photosTotalW);
+      gridTopY += notesStripH;
+    }
+
+    const totalGridH = cardRows * cardH + (cardRows - 1) * cardGap;
+    const startY = gridTopY + Math.max(0, Math.floor((gridAvailH - totalGridH) / 2));
+
+    flatPieces.forEach((piece, idx) => {
+      const col = idx % cardCols;
+      const row = Math.floor(idx / cardCols);
+      const cx = midStartX + col * (cardW + cardGap);
+      const cy = startY + row * (cardH + cardGap);
+      drawToothAnatomyCard(ctx, cx, cy, cardW, cardH, piece, data.toothThermalById?.get(piece.id));
+    });
+  } else {
+    ctx.fillStyle = "#000000";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "top";
+    ctx.font = "900 21px Arial, Helvetica, sans-serif";
+    ctx.fillText(`PACIENTES (${data.patientGroups.length})`, midStartX, bodyY);
+    if (data.notes?.trim()) {
+      ctx.textAlign = "right";
+      ctx.font = "900 18px Arial, Helvetica, sans-serif";
+      ctx.fillText(`OBS: ${data.notes.trim().slice(0, 26)}`, midStartX + patientsTotalW, bodyY + 2);
+    }
+    ctx.fillRect(midStartX, bodyY + 26, patientsTotalW, 3);
+
+    const listTopY = bodyY + 34;
+
+    data.patientGroups.forEach((grp, idx) => {
+      const colIdx = Math.floor(idx / maxRowsPerCol);
+      const rowIdx = idx % maxRowsPerCol;
+      const cx = midStartX + colIdx * (patColW + 14);
+      const cy = listTopY + rowIdx * rowH;
+      const midY = cy + Math.floor(rowH / 2);
+
+      // Checkbox nítido 24×24
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 2.8;
+      ctx.strokeRect(cx, midY - 12, 24, 24);
+
+      // Números no mapa (#1,2)
+      const nums = grp.pieces.map((p) => p.mapNumber).join(",");
+      const numLabel = nums.length <= 5 ? `#${nums}` : `#${grp.pieces[0].mapNumber}+`;
+      ctx.fillStyle = "#000000";
+      ctx.font = "900 21px Consolas, monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(numLabel, cx + 32, midY, 64);
+
+      // Selo preto compacto com quantidade (ex.: "×3" ou "1")
+      const qtyText = grp.count > 1 ? `×${grp.count}` : "1";
+      const qtyW = 46;
+      const qtyH = 30;
+      const qtyX = cx + patColW - qtyW;
+      ctx.fillStyle = "#000000";
+      drawRoundedRect(ctx, qtyX, midY - Math.floor(qtyH / 2), qtyW, qtyH, 6);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "900 21px Arial, Helvetica, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(qtyText, qtyX + qtyW / 2, midY + 1);
+
+      // NOME DO PACIENTE EM FONTE GIGANTE (26–29px NEGRITO, resumido sem esmagar letras!)
+      const nameX = cx + 102;
+      const nameMaxW = qtyX - nameX - 8;
+      ctx.fillStyle = "#000000";
+      ctx.font = `900 ${patFontPx}px Arial, Helvetica, sans-serif`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(compactPatientDisplayName(grp.patient), nameX, midY + 1, Math.max(100, nameMaxW));
+
+      // Linha pontilhada sutil separando pacientes
+      ctx.save();
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy + rowH - 2);
+      ctx.lineTo(cx + patColW, cy + rowH - 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
 
   // Divisória vertical para coluna direita
-  const div2X = patStartX + patientsTotalW + Math.floor(gap / 2);
+  const div2X = midStartX + middleW + Math.floor(gap / 2);
   ctx.strokeStyle = "#000000";
   ctx.lineWidth = 2.5;
   ctx.beginPath();
@@ -446,7 +613,7 @@ async function renderLandscapeCardCanvas(data: ThermalReceiptData): Promise<HTML
   // ============================================================================
   // ZONA 3 (DIREITA): QR CODE HONEYWELL GRANDE + CHECKLIST CURTO
   // ============================================================================
-  const rightX = patStartX + patientsTotalW + gap;
+  const rightX = midStartX + middleW + gap;
   let ry = bodyY;
 
   if (data.includeQrCode !== false) {
@@ -511,8 +678,19 @@ async function renderPortraitCompactCanvas(data: ThermalReceiptData): Promise<HT
   const pad = 10;
   const innerW = W - pad * 2;
 
-  const estMapH = Math.round((innerW * data.plateD) / Math.max(1, data.plateW)) + 44;
-  const estH = Math.max(900, 480 + data.patientGroups.length * 44 + estMapH);
+  const visualMode: ReceiptVisualMode = data.visualMode ?? "map";
+  const showPhotos = visualMode === "photos" || visualMode === "both";
+  const showMap = visualMode === "map" || visualMode === "both";
+  const flatPieces = showPhotos ? flattenReceiptPieces(data.patientGroups) : [];
+
+  const cardGap = 10;
+  const cardW = Math.floor((innerW - cardGap) / 2); // 273 dots cada coluna!
+  const cardH = THERMAL_TOOTH_PHOTO_PX + 78; // 238 dots (foto 160x160 1:1!)
+  const photoRows = showPhotos ? Math.ceil(flatPieces.length / 2) : 0;
+  const estPhotosH = photoRows > 0 ? photoRows * (cardH + cardGap) + 12 : 0;
+  const estMapH = showMap ? Math.round((innerW * data.plateD) / Math.max(1, data.plateW)) + 52 : 0;
+  const estListH = !showPhotos ? data.patientGroups.length * 44 : 0;
+  const estH = Math.max(900, 500 + estListH + estPhotosH + estMapH);
 
   const temp = document.createElement("canvas");
   temp.width = W;
@@ -579,46 +757,59 @@ async function renderPortraitCompactCanvas(data: ThermalReceiptData): Promise<HT
   ctx.fillRect(pad, y, innerW, 3);
   y += 10;
 
-  // Pacientes em fonte grande (25px bold!)
-  for (const grp of data.patientGroups) {
-    ctx.strokeStyle = "#000000";
-    ctx.lineWidth = 2.5;
-    ctx.strokeRect(pad, y + 6, 22, 22);
+  // Modo Sombra: lista resumida de pacientes em fonte grande (26px bold!)
+  if (!showPhotos) {
+    for (const grp of data.patientGroups) {
+      ctx.strokeStyle = "#000000";
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(pad, y + 6, 22, 22);
 
-    const nums = grp.pieces.map((p) => p.mapNumber).join(",");
-    ctx.fillStyle = "#000000";
-    ctx.font = "900 20px Consolas, monospace";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText(`#${nums}`, pad + 30, y + 18);
+      const nums = grp.pieces.map((p) => p.mapNumber).join(",");
+      ctx.fillStyle = "#000000";
+      ctx.font = "900 20px Consolas, monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(`#${nums}`, pad + 30, y + 18);
 
-    const qtyW = 46;
-    const qtyX = W - pad - qtyW;
-    ctx.fillStyle = "#000000";
-    drawRoundedRect(ctx, qtyX, y + 3, qtyW, 28, 6);
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "900 20px Arial, Helvetica, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(grp.count > 1 ? `×${grp.count}` : "1", qtyX + qtyW / 2, y + 18);
+      const qtyW = 46;
+      const qtyX = W - pad - qtyW;
+      ctx.fillStyle = "#000000";
+      drawRoundedRect(ctx, qtyX, y + 3, qtyW, 28, 6);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "900 20px Arial, Helvetica, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(grp.count > 1 ? `×${grp.count}` : "1", qtyX + qtyW / 2, y + 18);
 
-    const nameX = pad + 104;
-    ctx.fillStyle = "#000000";
-    ctx.font = "900 26px Arial, Helvetica, sans-serif";
-    ctx.textAlign = "left";
-    ctx.fillText(
-      compactPatientDisplayName(grp.patient),
-      nameX,
-      y + 18,
-      Math.max(100, qtyX - nameX - 10)
-    );
-    y += 42;
+      const nameX = pad + 104;
+      ctx.fillStyle = "#000000";
+      ctx.font = "900 26px Arial, Helvetica, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(
+        compactPatientDisplayName(grp.patient),
+        nameX,
+        y + 18,
+        Math.max(100, qtyX - nameX - 10)
+      );
+      y += 42;
+    }
+    y += 6;
   }
 
-  y += 6;
+  // Grade de cartões 2 colunas com foto 3D da anatomia (modo photos / both)
+  if (showPhotos && flatPieces.length > 0) {
+    flatPieces.forEach((piece, idx) => {
+      const col = idx % 2;
+      const row = Math.floor(idx / 2);
+      const cx = pad + col * (cardW + cardGap);
+      const cy = y + row * (cardH + cardGap);
+      drawToothAnatomyCard(ctx, cx, cy, cardW, cardH, piece, data.toothThermalById?.get(piece.id));
+    });
+    y += photoRows * (cardH + cardGap) + 4;
+  }
 
-  // Desenho da mesa horizontal
-  if (data.placed && data.displayLabelById && data.mapNumberById) {
+  // Desenho da mesa horizontal (modo map / both)
+  if (showMap && data.placed && data.displayLabelById && data.mapNumberById) {
     const mapH = Math.max(240, Math.round((innerW * data.plateD) / Math.max(1, data.plateW)) + 40);
     drawMonochromePlateMapOnCtx(ctx, {
       x: pad,
