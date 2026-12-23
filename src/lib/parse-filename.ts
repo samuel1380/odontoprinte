@@ -214,6 +214,19 @@ const CAD_NOISE_WORDS = new Set([
   "MACICO",
   "CROWN",
   "COROA",
+  "WAXUP",
+  "SLM",
+  "INLAY",
+  "ONLAY",
+  "OVERLAY",
+  "VENEER",
+  "FACETA",
+  "FACETAS",
+  "COPING",
+  "PONTIC",
+  "PONTICO",
+  "PROVISORIA",
+  "ABUTMENT",
   "BRIDGE",
   "PONTE",
   "SPLINT",
@@ -389,6 +402,25 @@ export function detectWorkType(normalized: string): string | null {
   if (has("COROA") && has("DENTE") && !has("TROQUEL")) return "COROA_SOBRE_DENTE";
   if (has("COROA")) return "COROA";
   if (has("CERAMICA") || has("CARGA")) return "CERAMICA_DE_CARGA";
+  if (
+    !has("MODELBASE") &&
+    !has("MODELGINGIVA") &&
+    (has("CROWN") ||
+      has("WAXUP") ||
+      has("INLAY") ||
+      has("ONLAY") ||
+      has("OVERLAY") ||
+      has("VENEER") ||
+      has("FACETA") ||
+      has("COPING") ||
+      has("PONTIC") ||
+      has("PONTICO") ||
+      has("PROVISORIO") ||
+      has("PROVISORIA") ||
+      has("BRIDGE"))
+  ) {
+    return "COROA";
+  }
   if (has("TROQUEL") || has("TROQUEIS") || has("COM TROQUEL")) return "MODELO_COM_TROQUEL";
   return null;
 }
@@ -429,6 +461,8 @@ export function getWorkTypeBadgeInfo(workType: string | null | undefined): WorkT
     case "COROA_SOBRE_DENTE":
     case "COROA_SOBRE_IMPLANTE":
       return { label: "Coroa", badgeClass: "bg-indigo-500/15 text-indigo-400 border-indigo-500/30", dotColor: "#6366f1" };
+    case "CERAMICA_DE_CARGA":
+      return { label: "Carga Cerâmica", badgeClass: "bg-violet-500/15 text-violet-400 border-violet-500/30", dotColor: "#8b5cf6" };
     case "MODELO_ESTUDO":
       return { label: "Estudo", badgeClass: "bg-blue-500/15 text-blue-400 border-blue-500/30", dotColor: "#3b82f6" };
     case "PROTOCOLO":

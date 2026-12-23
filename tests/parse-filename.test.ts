@@ -5,6 +5,7 @@ import {
   stripExtension,
   normalizeToken,
   buildPlateDisplayLabels,
+  getWorkTypeBadgeInfo,
 } from "../src/lib/parse-filename";
 
 describe("parseFileName: leitura do nome do arquivo", () => {
@@ -303,5 +304,36 @@ describe("parseFileName: leitura do nome do arquivo", () => {
     ]);
     expect(marias[0].patient).toBe("MARIA CLARA");
     expect(marias[1].patient).toBe("MARIA LUCIENE");
+  });
+
+  it("detecta dentes de resina (crown_cad, waxup_slm_cad, inlay_cad, faceta) sem confundir modelbase", () => {
+    const r1 = parseFileName("ODC - PORTAL SHOPPING_6264 - FELIPE SANTOS DA SILVA--46-crown_cad.stl");
+    expect(r1.patient).toBe("FELIPE SANTOS DA SILVA");
+    expect(r1.orderCode).toBe("6264");
+    expect(r1.teeth).toBe("46");
+    expect(r1.workType).toBe("COROA");
+
+    const r2 = parseFileName("UNOVITTA_6261 - JESSICA GOMES--25-crown_cad.stl");
+    expect(r2.patient).toBe("JESSICA GOMES");
+    expect(r2.teeth).toBe("25");
+    expect(r2.workType).toBe("COROA");
+
+    const r3 = parseFileName("ODC -PLANALTINA_6248 - JHONATA DA SILVA GOMES--12-11-21-waxup_slm_cad.stl");
+    expect(r3.patient).toBe("JHONATA DA SILVA GOMES");
+    expect(r3.teeth).toBe("12-11-21");
+    expect(r3.workType).toBe("COROA");
+
+    const r4 = parseFileName("INOVE ODONTOLOGIA FORMOSA_6144 - RITA SHIRLEY-41-inlay_cad.stl");
+    expect(r4.teeth).toBe("41");
+    expect(r4.workType).toBe("COROA");
+
+    const r5 = parseFileName("UNOVITTA_7001 - ANA PAULA--11-21-faceta.stl");
+    expect(r5.patient).toBe("ANA PAULA");
+    expect(r5.workType).toBe("COROA");
+
+    const rModel = parseFileName("OMB BSB_6295-RAYSSA-MENDES-16-modelbase.stl");
+    expect(rModel.workType).toBeNull();
+
+    expect(getWorkTypeBadgeInfo("CERAMICA_DE_CARGA").label).toBe("Carga Cerâmica");
   });
 });

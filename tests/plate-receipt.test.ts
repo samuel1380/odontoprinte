@@ -3,8 +3,11 @@ import QRCode from "qrcode";
 import {
   buildThermalReceiptHtml,
   compactPatientDisplayName,
+  formatReceiptToothBadge,
   groupPlateItemsByPatient,
+  isResinToothModel,
   shortMapLabel,
+  suggestReceiptVisualMode,
   type ReceiptModelMeta,
 } from "@/lib/plate-receipt";
 import { generateQRCodeMatrix } from "@/lib/qrcode";
@@ -250,5 +253,93 @@ describe("plate-receipt — Comanda Térmica Bematech MP-4200 TH (80 mm)", () =>
     }
     // Verifica o dark module obrigatório da especificação ISO/IEC 18004: (4*version + 9, 8) === true
     expect(mat[mat.length - 8][8]).toBe(true);
+  });
+
+  it("identifica dentes de resina, formata badge FDI e sugere modo visual automático da comanda", () => {
+    expect(
+      isResinToothModel({
+        fileName: "UNOVITTA_6261 - JESSICA GOMES--25-crown_cad.stl",
+        workType: "COROA",
+      })
+    ).toBe(true);
+    expect(
+      isResinToothModel({
+        fileName: "ODC -PLANALTINA_6248 - JHONATA DA SILVA GOMES--12-11-21-waxup_slm_cad.stl",
+        workType: null,
+      })
+    ).toBe(true);
+    expect(
+      isResinToothModel({
+        fileName: "PAC99_CARGA_25.stl",
+        workType: "CERAMICA_DE_CARGA",
+      })
+    ).toBe(true);
+    expect(
+      isResinToothModel({
+        fileName: "PECA_PEQUENA.stl",
+        workType: null,
+        w: 9.5,
+        d: 8.4,
+      })
+    ).toBe(true);
+
+    // Modelos/arcadas, placas, gengivas e troquéis continuam como sombra da mesa
+    expect(
+      isResinToothModel({
+        fileName: "OMB BSB_6295-RAYSSA-MENDES-16-modelbase.stl",
+        workType: null,
+        w: 58,
+        d: 48,
+      })
+    ).toBe(false);
+    expect(
+      isResinToothModel({
+        fileName: "OMB_6295-RAYSSA-16-modelgingiva.stl",
+        workType: "GENGIVA",
+        w: 14,
+        d: 12,
+      })
+    ).toBe(false);
+    expect(
+      isResinToothModel({
+        fileName: "OdontoPrime_PAC45_Troquel.stl",
+        workType: "MODELO_COM_TROQUEL",
+        w: 15,
+        d: 14,
+      })
+    ).toBe(false);
+
+    // Badges de dente FDI
+    expect(formatReceiptToothBadge("25", "SUP")).toBe("D25");
+    expect(formatReceiptToothBadge("12-11-21", "SUP")).toBe("12-11-21");
+    expect(formatReceiptToothBadge(null, "INF")).toBe("INF");
+    expect(formatReceiptToothBadge(null, null)).toBeNull();
+
+    // Sugestão de modo visual: só modelos -> "map"; só dentes -> "photos"; mista -> "both"
+    const onlyModelsPlaced = [makePlaced("m1", "RAYSSA", 5, 5, 58, 48), makePlaced("m2", "TELMA", 70, 5, 55, 45)];
+    const onlyModelsMeta = new Map<string, ReceiptModelMeta>([
+      ["m1", { id: "m1", fileName: "RAYSSA-16-modelbase.stl", patient: "RAYSSA", workType: null }],
+      ["m2", { id: "m2", fileName: "TELMA-26-modelbase.stl", patient: "TELMA", workType: null }],
+    ]);
+    expect(suggestReceiptVisualMode(onlyModelsPlaced, onlyModelsMeta)).toBe("map");
+
+    const teethPlaced = [makePlaced("t1", "FELIPE", 5, 5, 9, 10), makePlaced("t2", "JESSICA", 20, 5, 8, 8)];
+    const teethMeta = new Map<string, ReceiptModelMeta>([
+      ["t1", { id: "t1", fileName: "FELIPE--46-crown_cad.stl", patient: "FELIPE", workType: "COROA" }],
+      ["t2", { id: "t2", fileName: "JESSICA--25-crown_cad.stl", patient: "JESSICA", workType: "COROA" }],
+    ]);
+    expect(suggestReceiptVisualMode(teethPlaced, teethMeta)).toBe("photos");
+
+    const mixedPlaced = [
+      makePlaced("m1", "RAYSSA", 5, 5, 58, 48),
+      makePlaced("m2", "TELMA", 70, 5, 55, 45),
+      makePlaced("t1", "JESSICA", 130, 5, 8, 8),
+    ];
+    const mixedMeta = new Map<string, ReceiptModelMeta>([
+      ["m1", { id: "m1", fileName: "RAYSSA-16-modelbase.stl", patient: "RAYSSA", workType: null }],
+      ["m2", { id: "m2", fileName: "TELMA-26-modelbase.stl", patient: "TELMA", workType: null }],
+      ["t1", { id: "t1", fileName: "JESSICA--25-crown_cad.stl", patient: "JESSICA", workType: "COROA" }],
+    ]);
+    expect(suggestReceiptVisualMode(mixedPlaced, mixedMeta)).toBe("both");
   });
 });

@@ -13,6 +13,112 @@ import type { PlacedItem } from "./plate-nesting";
 import { getWorkTypeBadgeInfo } from "./parse-filename";
 import { generateQRCodeSvg } from "./qrcode";
 
+export type ReceiptVisualMode = "map" | "photos" | "both";
+
+const RESIN_TOOTH_WORK_TYPES = new Set([
+  "COROA",
+  "COROA_SOBRE_DENTE",
+  "COROA_SOBRE_IMPLANTE",
+  "CERAMICA_DE_CARGA",
+  "ELEMENTO_PROVA",
+  "ELEMENTO_PROVISORIO",
+]);
+
+const NON_TOOTH_FILE_RE =
+  /(MODELBASE|MODELGINGIVA|MODELO|GINGIVA|GENGIVA|PLACA|SPLINT|MIORRELAXANTE|ANTAGONIST|OPOSITOR|TROQUEL|DIES?\b|GUIA|SURGICAL|ALINHADOR|ALIGNER)/i;
+
+const RESIN_TOOTH_FILE_RE =
+  /(CROWN|COROA|WAXUP|INLAY|ONLAY|OVERLAY|VENEER|FACETAS?|COPING|PONTIC|PONTICO|PROVISORI[OA]|CARGA|CERAMICA|BRIDGE)/i;
+
+/**
+ * Identifica se uma peça na montagem é dente de resina / carga cerâmica
+ * (`crown_cad`, `waxup_slm_cad`, `inlay_cad`, facetas, provisórios, coroas ou peça unitária pequena),
+ * para habilitar automaticamente fotos 3D da anatomia na comanda.
+ */
+export function isResinToothModel(
+  meta: Pick<ReceiptModelMeta, "fileName" | "workType"> & { w?: number; d?: number }
+): boolean {
+  const wt = (meta.workType || "").trim().toUpperCase();
+  if (RESIN_TOOTH_WORK_TYPES.has(wt)) return true;
+
+  const normName = (meta.fileName || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase();
+
+  if (NON_TOOTH_FILE_RE.test(normName)) return false;
+  if (RESIN_TOOTH_FILE_RE.test(normName)) return true;
+
+  if (
+    wt === "MODELO_COM_TROQUEL" ||
+    wt === "MODELO_SEM_TROQUEL" ||
+    wt === "ANTAGONISTA" ||
+    wt === "GENGIVA" ||
+    wt === "PLACA" ||
+    wt === "GUIA_CIRURGICO" ||
+    wt === "ALINHADOR"
+  ) {
+    return false;
+  }
+
+  // Fallback por dimensão: dentes unitários / pequenas pontes <= 24 mm sem rótulo de modelo/troquel
+  if (
+    typeof meta.w === "number" &&
+    typeof meta.d === "number" &&
+    meta.w > 0 &&
+    meta.d > 0 &&
+    meta.w <= 24 &&
+    meta.d <= 24
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Sugere automaticamente o modo visual ideal da comanda com base nas peças da mesa:
+ * - Apenas modelos/arcadas -> `"map"` (sombra tradicional)
+ * - Maioria/totalidade dentes de resina -> `"photos"` (cartões com foto 3D da anatomia)
+ * - Mesa mista (modelos + algum dente solto) -> `"both"` (sombra + fotos 3D)
+ */
+export function suggestReceiptVisualMode(
+  placed: PlacedItem[],
+  metaById: Map<string, ReceiptModelMeta>
+): ReceiptVisualMode {
+  if (placed.length === 0) return "map";
+  let toothCount = 0;
+  for (const p of placed) {
+    const meta = metaById.get(p.id);
+    if (
+      isResinToothModel({
+        fileName: meta?.fileName || p.label,
+        workType: meta?.workType ?? null,
+        w: p.w,
+        d: p.d,
+      })
+    ) {
+      toothCount++;
+    }
+  }
+  if (toothCount === 0) return "map";
+  if (toothCount * 2 >= placed.length) return "photos";
+  return "both";
+}
+
+/** Formata etiqueta curta de dente FDI/arcada para o cartão da comanda (ex.: `"25"` -> `"D25"`, `"12-11-21"` -> `"12-11-21"`). */
+export function formatReceiptToothBadge(
+  teeth: string | null | undefined,
+  arch?: "SUP" | "INF" | null
+): string | null {
+  const cleanTeeth = (teeth || "").trim();
+  if (cleanTeeth) {
+    return /^\d{2}$/.test(cleanTeeth) ? `D${cleanTeeth}` : cleanTeeth;
+  }
+  if (arch) return arch;
+  return null;
+}
+
 export interface ReceiptModelMeta {
   id: string;
   fileName: string;
